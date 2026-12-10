@@ -1,0 +1,23 @@
+import mongoose from "mongoose";
+
+const agentSchema = new mongoose.Schema(
+  {
+    userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
+    name: { type: String, required: true, trim: true },
+    description: { type: String, trim: true, default: "" },
+    instructions: { type: String, trim: true, default: "" },
+    // Knowledge sources picked in step 2 of the Create Agent stepper
+    connectors: { type: [String], default: [] },
+    folderIds: { type: [mongoose.Schema.Types.ObjectId], ref: "DocumentFolder", default: [] },
+    documentIds: { type: [mongoose.Schema.Types.ObjectId], ref: "InternalDocument", default: [] },
+    customApiIds: { type: [mongoose.Schema.Types.ObjectId], ref: "CustomApiConnection", default: [] },
+    // Users who can see and use this agent. Superadmins and the creator always can.
+    allowedUserIds: { type: [mongoose.Schema.Types.ObjectId], ref: "User", default: [] },
+    isActive: { type: Boolean, default: true },
+  },
+  { timestamps: true, collection: "Agent" }
+);
+
+agentSchema.index({ userId: 1, createdAt: -1 });
+
+export const Agent = mongoose.model("Agent", agentSchema);

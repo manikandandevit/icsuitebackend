@@ -1,0 +1,47 @@
+import { z } from "zod";
+
+const objectId = z.string().regex(/^[a-f\d]{24}$/i, "Invalid id");
+
+export const createAgentSchema = z.object({
+  name: z.string().trim().min(2, "Agent name must be at least 2 characters").max(80, "Agent name must be at most 80 characters"),
+  description: z.string().trim().max(300, "Description must be at most 300 characters").optional().default(""),
+  instructions: z.string().trim().min(1, "Instructions are required").max(5000, "Instructions must be at most 5000 characters"),
+  connectors: z.array(z.string().trim().min(1)).max(20).optional().default([]),
+  folderIds: z.array(objectId).max(100).optional().default([]),
+  documentIds: z.array(objectId).max(200).optional().default([]),
+  customApiIds: z.array(objectId).max(100).optional().default([]),
+  allowedUserIds: z.array(objectId).max(500).optional().default([]),
+  isActive: z.boolean().optional(),
+});
+
+export const updateAgentSchema = createAgentSchema.partial();
+
+export const renameChatSchema = z.object({
+  title: z.string().trim().min(1, "Title is required").max(80, "Title must be at most 80 characters"),
+});
+
+export const sendMessageSchema = z.object({
+  text: z.string().trim().min(1, "Message is required").max(4000, "Message must be at most 4000 characters"),
+});
+
+export const createActionSchema = z.object({
+  title: z.string().trim().min(2, "Task title is required").max(200, "Task title must be at most 200 characters"),
+  description: z.string().trim().max(4000, "Description must be at most 4000 characters").optional().default(""),
+  assignedTo: objectId,
+  chatId: objectId.nullable().optional().default(null),
+});
+
+export const completeActionSchema = z.object({
+  reviewText: z.string().trim().min(1, "Review note is required").max(4000, "Review must be at most 4000 characters"),
+  attachments: z
+    .array(
+      z.object({
+        fileName: z.string().trim().min(1).max(200),
+        mimeType: z.string().trim().min(1).max(120),
+        dataBase64: z.string().min(1),
+      })
+    )
+    .max(5, "Maximum 5 attachments allowed")
+    .optional()
+    .default([]),
+});
