@@ -6,23 +6,28 @@ import { auditLogService } from "../audit-logs/auditLog.service.js";
 
 const REFRESH_COOKIE_NAME = "refreshToken";
 
+const isCrossSiteHttps = () =>
+  env.nodeEnv === "production" || env.clientUrl.startsWith("https://");
+
+function refreshCookieOptions() {
+  const prod = isCrossSiteHttps();
+  return {
+    httpOnly: true,
+    secure: prod,
+    sameSite: prod ? "none" : "lax",
+    path: "/api/auth",
+  };
+}
+
 function setRefreshCookie(res, token) {
   res.cookie(REFRESH_COOKIE_NAME, token, {
-    httpOnly: true,
-    secure: env.nodeEnv === "production",
-    sameSite: "strict",
+    ...refreshCookieOptions(),
     maxAge: env.refreshCookieMaxAgeMs,
-    path: "/api/auth",
   });
 }
 
 function clearRefreshCookie(res) {
-  res.clearCookie(REFRESH_COOKIE_NAME, {
-    httpOnly: true,
-    secure: env.nodeEnv === "production",
-    sameSite: "strict",
-    path: "/api/auth",
-  });
+  res.clearCookie(REFRESH_COOKIE_NAME, refreshCookieOptions());
 }
 
 // Controller: read the request, call the service, send the response.
