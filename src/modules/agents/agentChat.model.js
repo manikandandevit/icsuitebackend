@@ -1,9 +1,34 @@
 import mongoose from "mongoose";
 
+const stepSchema = new mongoose.Schema(
+  {
+    icon: { type: String, default: "⚡" },
+    label: { type: String, required: true },
+    detail: { type: String, default: "" },
+  },
+  { _id: false }
+);
+
+const pendingApprovalSchema = new mongoose.Schema(
+  {
+    toolName: { type: String, required: true },
+    summary: { type: String, required: true },
+    args: { type: mongoose.Schema.Types.Mixed, default: {} },
+    status: {
+      type: String,
+      enum: ["pending", "approved", "rejected"],
+      default: "pending",
+    },
+  },
+  { _id: false }
+);
+
 const messageSchema = new mongoose.Schema(
   {
     role: { type: String, enum: ["user", "agent"], required: true },
     text: { type: String, required: true },
+    steps: { type: [stepSchema], default: [] },
+    pendingApproval: { type: pendingApprovalSchema, default: null },
   },
   { timestamps: { createdAt: true, updatedAt: false } }
 );

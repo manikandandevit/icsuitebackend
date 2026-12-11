@@ -13,6 +13,24 @@ const agentSchema = new mongoose.Schema(
     customApiIds: { type: [mongoose.Schema.Types.ObjectId], ref: "CustomApiConnection", default: [] },
     // Users who can see and use this agent. Superadmins and the creator always can.
     allowedUserIds: { type: [mongoose.Schema.Types.ObjectId], ref: "User", default: [] },
+    capabilities: { type: [String], default: [] },
+    executionMode: { type: String, enum: ["on_demand", "autonomous", "hybrid"], default: "hybrid" },
+    requireHumanApproval: { type: Boolean, default: true },
+    automationRules: {
+      type: [
+        new mongoose.Schema(
+          {
+            name: { type: String, required: true, trim: true, maxlength: 120 },
+            condition: { type: String, required: true, trim: true, maxlength: 400 },
+            action: { type: String, required: true, trim: true, maxlength: 400 },
+            assignedTo: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+            enabled: { type: Boolean, default: true },
+          },
+          { _id: true }
+        ),
+      ],
+      default: [],
+    },
     isActive: { type: Boolean, default: true },
   },
   { timestamps: true, collection: "Agent" }

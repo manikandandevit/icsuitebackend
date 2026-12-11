@@ -12,9 +12,9 @@ const require = createRequire(import.meta.url);
 const { PDFParse } = require("pdf-parse");
 
 const UPLOAD_DIR = path.resolve(process.cwd(), "uploads", "documents");
-const MAX_DOC_CHARS = 4000;
-const MAX_API_CHARS = 3000;
-const MAX_TOTAL_CHARS = 16000;
+const MAX_DOC_CHARS = 2000;
+const MAX_API_CHARS = 1500;
+const MAX_TOTAL_CHARS = 6500;
 
 function truncate(text, max) {
   if (!text) return "";

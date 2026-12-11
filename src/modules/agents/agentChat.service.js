@@ -1,9 +1,10 @@
 import mongoose from "mongoose";
 import { ApiError } from "../../utils/ApiError.js";
-import { askGroq } from "../../utils/groq.js";
+import { askGroqWithTools } from "../../utils/groq.js";
 import { AgentChat } from "./agentChat.model.js";
 import { agentService } from "./agent.service.js";
 import { agentKnowledge } from "./agentKnowledge.service.js";
+import { executeAgentTool, getAgentToolDefinitions } from "./agentTools.service.js";
 
 // Same names the Knowledge Source page uses
 const CONNECTOR_LABELS = {
@@ -50,7 +51,14 @@ async function findChat(userId, agentId, chatId) {
   return chat;
 }
 
-const toMessage = (m) => ({ id: m._id.toString(), role: m.role, text: m.text, createdAt: m.createdAt });
+const toMessage = (m) => ({
+  id: m._id.toString(),
+  role: m.role,
+  text: m.text,
+  steps: m.steps || [],
+  pendingApproval: m.pendingApproval || null,
+  createdAt: m.createdAt,
+});
 
 const toDto = (chat) => ({
   id: chat._id.toString(),
@@ -108,7 +116,7 @@ export const agentChatService = {
     if (!deleted) throw ApiError.notFound("Chat not found");
   },
 
-  // Saves the user's message, builds knowledge context, and generates reply via Groq
+  // Saves the user's message, runs the Agent tool-calling loop via Groq, and saves steps + reply
   async sendMessage(actor, agentId, chatId, text) {
     const userId = actor.id;
     await ensureAgent(actor, agentId);
@@ -116,12 +124,24 @@ export const agentChatService = {
     const hadUserMessage = chat.messages.some((m) => m.role === "user");
 
     const { agent, contextText } = await agentKnowledge.buildContext(agentId);
+    const tools = getAgentToolDefinitions(agent);
+    const steps = [];
+    let pendingApproval = null;
+
+    if (contextText) {
+      steps.push({
+        icon: "📚",
+        label: "Checked Knowledge Sources",
+        detail: `${(agent?.folderIds?.length || 0)} folder(s), ${(agent?.customApiIds?.length || 0)} API(s), ${(agent?.connectors?.length || 0)} connector(s)`,
+      });
+    }
 
     const formatRules = [
-      "Formatting rules (strict):",
-      "- Always present your answer neatly, point by point, using numbered points (1., 2., 3.) or bullet points (•).",
-      "- Use plain text with clean line breaks only. Do NOT use Markdown tables (| ... |), HTML tags (<br>, <b>, etc.), or raw markdown symbols (** or ##).",
-      "- Keep each point concise, clear, and easy to scan.",
+      "Formatting & length rules (strict):",
+      "- Keep every reply VERY short, simple, and direct (maximum 3 to 5 brief points).",
+      "- Write only 1 short sentence per point (max ~18 words). No long paragraphs, no intro/outro fluff.",
+      "- Use plain text with numbered points (1., 2., 3.) or bullets (•) only. Do NOT use Markdown tables (| ... |), HTML tags (<br>, <b>), or raw markdown (** or ##).",
+      "- You are an AI Agent with tools. Use get_district_weather for any city/district weather, list_team_assignees + assign_work_task to assign work, and send_email_alert to send emails.",
     ].join("\n");
 
     const systemParts = [
@@ -130,30 +150,118 @@ export const agentChatService = {
       agent?.instructions ? `Instructions: ${agent.instructions}` : "",
       formatRules,
       contextText
-        ? `Answer the user's question using the Knowledge Sources below. Be accurate, clear, and concise. If the answer is not in the provided sources, clearly say you do not have that information in the connected knowledge sources.\n\n=== KNOWLEDGE SOURCES ===\n${contextText}`
-        : "No knowledge sources are currently attached or readable for this agent. Answer generally if appropriate, or let the user know no knowledge sources were found.",
+        ? `Knowledge Sources attached to this agent:\n\n=== KNOWLEDGE SOURCES ===\n${contextText}`
+        : "No static knowledge sources were preloaded. Use your tools when needed, or answer clearly if the information is unavailable.",
     ].filter(Boolean);
 
-    const history = chat.messages.slice(-8).map((m) => ({
+    const history = chat.messages.slice(-4).map((m) => ({
       role: m.role === "agent" ? "assistant" : "user",
       content: m.text,
     }));
 
-    let replyText;
+    const loopMessages = [...history, { role: "user", content: text }];
+    let replyText = "";
+
     try {
-      replyText = cleanAgentReply(
-        await askGroq({
+      for (let stepIdx = 0; stepIdx < 4; stepIdx++) {
+        const res = await askGroqWithTools({
           systemPrompt: systemParts.join("\n\n"),
-          messages: [...history, { role: "user", content: text }],
-        })
-      );
+          messages: loopMessages,
+          tools,
+        });
+
+        if (!res.toolCalls.length) {
+          replyText = cleanAgentReply(res.content || "Done.");
+          break;
+        }
+
+        loopMessages.push(res.rawMessage);
+
+        for (const tc of res.toolCalls) {
+          let parsedArgs = {};
+          try {
+            parsedArgs = tc.function?.arguments ? JSON.parse(tc.function.arguments) : {};
+          } catch {
+            parsedArgs = {};
+          }
+
+          const result = await executeAgentTool({
+            actor,
+            agent,
+            chatId: chat._id.toString(),
+            toolName: tc.function?.name,
+            args: parsedArgs,
+          });
+
+          if (result.step) steps.push(result.step);
+          if (result.pendingApproval && !pendingApproval) {
+            pendingApproval = result.pendingApproval;
+          }
+
+          loopMessages.push({
+            role: "tool",
+            tool_call_id: tc.id,
+            content: result.output,
+          });
+        }
+      }
+
+      if (!replyText) {
+        replyText = pendingApproval
+          ? `Approval needed before executing: ${pendingApproval.summary}. Please click Approve or Reject below.`
+          : "Completed the requested agent steps.";
+      }
     } catch (err) {
       replyText = `Unable to reach AI service: ${err.message}`;
     }
 
     chat.messages.push({ role: "user", text });
-    chat.messages.push({ role: "agent", text: replyText });
+    chat.messages.push({ role: "agent", text: replyText, steps, pendingApproval });
     if (!hadUserMessage && chat.title === "New chat") chat.title = text.slice(0, 60);
+    await chat.save();
+    return toDto(chat);
+  },
+
+  // Approves or rejects a pending sensitive agent tool call
+  async resolveApproval(actor, agentId, chatId, messageId, decision) {
+    const userId = actor.id;
+    await ensureAgent(actor, agentId);
+    const chat = await findChat(userId, agentId, chatId);
+    const msg = chat.messages.id(messageId);
+    if (!msg || !msg.pendingApproval) {
+      throw ApiError.notFound("Pending approval not found");
+    }
+    if (msg.pendingApproval.status !== "pending") {
+      throw ApiError.badRequest("This action has already been resolved");
+    }
+
+    if (decision === "reject") {
+      msg.pendingApproval.status = "rejected";
+      chat.messages.push({
+        role: "agent",
+        text: `Action rejected: ${msg.pendingApproval.summary}`,
+        steps: [{ icon: "✕", label: "Rejected by User", detail: msg.pendingApproval.summary }],
+      });
+      await chat.save();
+      return toDto(chat);
+    }
+
+    const { agent } = await agentKnowledge.buildContext(agentId);
+    const result = await executeAgentTool({
+      actor,
+      agent,
+      chatId: chat._id.toString(),
+      toolName: msg.pendingApproval.toolName,
+      args: msg.pendingApproval.args || {},
+      skipApproval: true,
+    });
+
+    msg.pendingApproval.status = "approved";
+    chat.messages.push({
+      role: "agent",
+      text: `Approved & completed: ${msg.pendingApproval.summary}`,
+      steps: result.step ? [result.step] : [],
+    });
     await chat.save();
     return toDto(chat);
   },

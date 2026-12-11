@@ -4,13 +4,16 @@ import { validate } from "../../middlewares/validate.middleware.js";
 import { agentController } from "./agent.controller.js";
 import { agentChatController } from "./agentChat.controller.js";
 import { agentActionController } from "./agentAction.controller.js";
+import { agentWorkspaceController } from "./agentWorkspace.controller.js";
 import {
   createAgentSchema,
   updateAgentSchema,
   renameChatSchema,
   sendMessageSchema,
+  resolveApprovalSchema,
   createActionSchema,
   completeActionSchema,
+  createAutomationRuleSchema,
 } from "./agent.validation.js";
 
 const router = Router();
@@ -23,6 +26,12 @@ router.get("/", agentController.list);
 router.get("/insights", agentChatController.insights);
 router.get("/users", agentController.users);
 router.get("/:id", agentController.get);
+router.get("/:id/overview", agentWorkspaceController.overview);
+router.post("/:id/run", agentWorkspaceController.run);
+router.get("/:id/runs", agentWorkspaceController.listRuns);
+router.post("/:id/automation", validate(createAutomationRuleSchema), agentWorkspaceController.addRule);
+router.patch("/:id/automation/:ruleId/toggle", agentWorkspaceController.toggleRule);
+router.delete("/:id/automation/:ruleId", agentWorkspaceController.deleteRule);
 router.post("/", validate(createAgentSchema), agentController.create);
 router.put("/:id", validate(updateAgentSchema), agentController.update);
 router.delete("/:id", agentController.remove);
@@ -34,6 +43,11 @@ router.get("/:id/chats/:chatId", agentChatController.get);
 router.patch("/:id/chats/:chatId", validate(renameChatSchema), agentChatController.rename);
 router.delete("/:id/chats/:chatId", agentChatController.remove);
 router.post("/:id/chats/:chatId/messages", validate(sendMessageSchema), agentChatController.sendMessage);
+router.post(
+  "/:id/chats/:chatId/messages/:messageId/approval",
+  validate(resolveApprovalSchema),
+  agentChatController.resolveApproval
+);
 
 // Assigned actions / work items for one agent
 router.get("/:id/actions/assignees", agentActionController.assignees);

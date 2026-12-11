@@ -11,6 +11,9 @@ export const createAgentSchema = z.object({
   documentIds: z.array(objectId).max(200).optional().default([]),
   customApiIds: z.array(objectId).max(100).optional().default([]),
   allowedUserIds: z.array(objectId).max(500).optional().default([]),
+  capabilities: z.array(z.string().trim().min(1)).max(30).optional().default([]),
+  executionMode: z.enum(["on_demand", "autonomous", "hybrid"]).optional().default("hybrid"),
+  requireHumanApproval: z.boolean().optional().default(true),
   isActive: z.boolean().optional(),
 });
 
@@ -22,6 +25,17 @@ export const renameChatSchema = z.object({
 
 export const sendMessageSchema = z.object({
   text: z.string().trim().min(1, "Message is required").max(4000, "Message must be at most 4000 characters"),
+});
+
+export const resolveApprovalSchema = z.object({
+  decision: z.enum(["approve", "reject"]),
+});
+
+export const createAutomationRuleSchema = z.object({
+  name: z.string().trim().min(2, "Rule name is required").max(120),
+  condition: z.string().trim().min(2, "Condition is required").max(400),
+  action: z.string().trim().min(2, "Action is required").max(400),
+  assignedTo: objectId.nullable().optional().default(null),
 });
 
 export const createActionSchema = z.object({

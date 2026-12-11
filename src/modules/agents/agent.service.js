@@ -55,6 +55,17 @@ function toDto(agent, maps, actor) {
     documents: agent.documentIds.map((id) => maps.docs.get(id.toString())).filter(Boolean),
     customApis: agent.customApiIds.map((id) => maps.apis.get(id.toString())).filter(Boolean),
     allowedUsers: (agent.allowedUserIds || []).map((id) => maps.users.get(id.toString())).filter(Boolean),
+    capabilities: agent.capabilities || [],
+    executionMode: agent.executionMode || "hybrid",
+    requireHumanApproval: agent.requireHumanApproval ?? true,
+    automationRules: (agent.automationRules || []).map((r) => ({
+      id: r._id.toString(),
+      name: r.name,
+      condition: r.condition,
+      action: r.action,
+      assignedTo: r.assignedTo ? maps.users.get(r.assignedTo.toString()) || null : null,
+      enabled: r.enabled !== false,
+    })),
     canManage: canManage(actor, agent),
     createdAt: agent.createdAt,
     updatedAt: agent.updatedAt,
@@ -65,7 +76,11 @@ async function withNames(actor, agents) {
   const folderIds = agents.flatMap((a) => a.folderIds || []);
   const docIds = agents.flatMap((a) => a.documentIds);
   const apiIds = agents.flatMap((a) => a.customApiIds);
-  const userIds = agents.flatMap((a) => [a.userId, ...(a.allowedUserIds || [])]);
+  const userIds = agents.flatMap((a) => [
+    a.userId,
+    ...(a.allowedUserIds || []),
+    ...(a.automationRules || []).map((r) => r.assignedTo).filter(Boolean),
+  ]);
   // Sources were checked against the creator when the agent was saved, so look them up by id only
   const [folders, docs, apis, users] = await Promise.all([
     DocumentFolder.find({ _id: { $in: folderIds } }).select("name").lean(),

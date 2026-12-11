@@ -36,3 +36,13 @@ export async function sendPasswordResetOtpEmail(to, otp) {
     `,
   });
 }
+
+export async function sendAgentAlertEmail(to, subject, body) {
+  const transporter = getTransporter();
+  await transporter.sendMail({
+    from: env.smtp.from,
+    to,
+    subject: subject || "iC-Suite Agent Alert",
+    text: body,
+  });
+}

@@ -24,4 +24,17 @@ export const agentChatController = {
   async sendMessage(req, res) {
     sendSuccess(res, await agentChatService.sendMessage(req.user, req.params.id, req.params.chatId, req.body.text));
   },
+
+  async resolveApproval(req, res) {
+    sendSuccess(
+      res,
+      await agentChatService.resolveApproval(
+        req.user,
+        req.params.id,
+        req.params.chatId,
+        req.params.messageId,
+        req.body.decision
+      )
+    );
+  },
 };
