@@ -73,6 +73,20 @@ export const knowledgeSourceController = {
     sendSuccess(res, null, "Disconnected successfully");
   },
 
+  async connectDemo(req, res) {
+    const { provider } = req.params;
+    const result = await knowledgeSourceService.connectDemoProvider(req.user.id, provider);
+    await auditLogService.record({
+      req,
+      actorId: req.user.id,
+      module: "KNOWLEDGE_SOURCE",
+      action: "Connector Connected",
+      target: `${provider} (Demo)`,
+      status: "SUCCESS",
+    });
+    sendSuccess(res, result, "Connected successfully");
+  },
+
   async listCustomApis(req, res) {
     const items = await knowledgeSourceService.listCustomApis(req.user.id);
     sendSuccess(res, items);

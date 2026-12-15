@@ -7,7 +7,9 @@ import { env } from "../../config/env.js";
 import { ApiError } from "../../utils/ApiError.js";
 import { KnowledgeConnection } from "./knowledgeSource.model.js";
 import { CustomApiConnection } from "./customApi.model.js";
+import { DocumentChunk } from "./documentChunk.model.js";
 import { DocumentFolder } from "./documentFolder.model.js";
+import { documentRagService } from "./documentRag.service.js";
 import { InternalDocument } from "./internalDocument.model.js";
 
 const UPLOAD_DIR = path.resolve(process.cwd(), "uploads", "documents");
@@ -21,7 +23,11 @@ const PROVIDERS = [
   "google_air_quality",
   "google_pollen",
   "google_earth_engine",
+  "acra",
+  "crif_bizinsights",
 ];
+
+const DEMO_PROVIDERS = ["acra", "crif_bizinsights"];
 
 const PROVIDER_SCOPES = {
   google_drive: [
@@ -280,6 +286,24 @@ export const knowledgeSourceService = {
     await KnowledgeConnection.findOneAndDelete({ userId, provider });
   },
 
+  async connectDemoProvider(userId, provider) {
+    if (!DEMO_PROVIDERS.includes(provider)) {
+      throw ApiError.badRequest("Demo connect is only supported for ACRA and CRIF BizInsights");
+    }
+    await KnowledgeConnection.findOneAndUpdate(
+      { userId, provider },
+      {
+        $set: {
+          connectedEmail: "",
+          accessToken: "demo-token",
+          expiresAt: new Date("2099-12-31T00:00:00.000Z"),
+        },
+      },
+      { upsert: true, returnDocument: "after" }
+    );
+    return { provider, connected: true, connectedEmail: "" };
+  },
+
   async listCustomApis(userId) {
     const items = await CustomApiConnection.find({ userId })
       .sort({ createdAt: -1 })
@@ -396,6 +420,7 @@ export const knowledgeSourceService = {
     for (const d of docs) {
       await fs.unlink(path.join(UPLOAD_DIR, d.storedName)).catch(() => {});
     }
+    await DocumentChunk.deleteMany({ folderId: folder._id });
     await InternalDocument.deleteMany({ userId, folderId: folder._id });
     return folder.name;
   },
@@ -447,6 +472,8 @@ export const knowledgeSourceService = {
       size: buffer.length,
     });
 
+    await documentRagService.indexDocument(doc, buffer).catch(() => {});
+
     return {
       id: doc._id.toString(),
       folderId: doc.folderId ? doc.folderId.toString() : null,
@@ -470,6 +497,7 @@ export const knowledgeSourceService = {
   async deleteDocument(userId, id) {
     const doc = await InternalDocument.findOneAndDelete({ _id: id, userId });
     if (!doc) throw ApiError.notFound("Document not found");
+    await DocumentChunk.deleteMany({ documentId: doc._id });
     await fs.unlink(path.join(UPLOAD_DIR, doc.storedName)).catch(() => {});
     return doc.title;
   },

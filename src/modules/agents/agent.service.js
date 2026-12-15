@@ -140,6 +140,9 @@ export const agentService = {
       name: body.name,
       description: body.description || "",
       instructions: body.instructions,
+      capabilities: body.capabilities || [],
+      executionMode: body.executionMode || "hybrid",
+      requireHumanApproval: body.requireHumanApproval ?? true,
       isActive: body.isActive ?? true,
       allowedUserIds,
       ...sources,
@@ -151,13 +154,22 @@ export const agentService = {
     const agent = await findVisible(actor, id);
     if (!canManage(actor, agent)) throw ApiError.forbidden("Only the creator or a superadmin can change this agent");
 
-    for (const key of ["name", "description", "instructions", "isActive"]) {
+    for (const key of [
+      "name",
+      "description",
+      "instructions",
+      "capabilities",
+      "executionMode",
+      "requireHumanApproval",
+      "isActive",
+    ]) {
       if (body[key] !== undefined) agent[key] = body[key];
     }
-    if (body.connectors || body.documentIds || body.customApiIds) {
+    if (body.connectors || body.folderIds || body.documentIds || body.customApiIds) {
       // Sources always belong to the agent's creator
       const sources = await cleanSources(agent.userId, {
         connectors: body.connectors ?? agent.connectors,
+        folderIds: body.folderIds ?? agent.folderIds,
         documentIds: body.documentIds ?? agent.documentIds,
         customApiIds: body.customApiIds ?? agent.customApiIds,
       });

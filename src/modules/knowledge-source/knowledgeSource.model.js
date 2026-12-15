@@ -14,6 +14,8 @@ const knowledgeConnectionSchema = new mongoose.Schema(
         "google_air_quality",
         "google_pollen",
         "google_earth_engine",
+        "acra",
+        "crif_bizinsights",
       ],
       required: true,
     },

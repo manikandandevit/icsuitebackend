@@ -2,7 +2,7 @@ import fs from "fs/promises";
 import path from "path";
 import { createRequire } from "module";
 import { Agent } from "./agent.model.js";
-import { InternalDocument } from "../knowledge-source/internalDocument.model.js";
+import { documentRagService } from "../knowledge-source/documentRag.service.js";
 import { CustomApiConnection } from "../knowledge-source/customApi.model.js";
 import { KnowledgeConnection } from "../knowledge-source/knowledgeSource.model.js";
 import { knowledgeSourceService } from "../knowledge-source/knowledgeSource.service.js";
@@ -156,27 +156,26 @@ async function fetchGoogleDriveOrSlides(ownerId, provider) {
 }
 
 export const agentKnowledge = {
-  async buildContext(agentId) {
+  async buildContext(agentId, query = "") {
     const agent = await Agent.findById(agentId).lean();
     if (!agent) return { agent: null, contextText: "" };
 
     const ownerId = agent.userId;
     const sections = [];
 
-    // 1. Internal Documents (from attached folders + any legacy individual documentIds)
-    const docFilters = [];
-    if (agent.folderIds?.length) docFilters.push({ folderId: { $in: agent.folderIds } });
-    if (agent.documentIds?.length) docFilters.push({ _id: { $in: agent.documentIds } });
+    // 1. Internal Documents via Hybrid RAG (Per-File Summaries + Top Relevant Chunks)
+    const rag = await documentRagService.searchAgentDocuments(agent, query, 5).catch(() => null);
+    if (rag && rag.totalDocs > 0) {
+      const summaryLines = rag.summaries
+        .map((s) => `• ${s.originalName}: ${s.summary || "(no summary)"}`)
+        .join("\n");
+      sections.push(`### Document Summaries (${rag.totalDocs} files)\n${summaryLines}`);
 
-    if (docFilters.length) {
-      const docs = await InternalDocument.find({ $or: docFilters }).lean();
-      for (const doc of docs) {
-        try {
-          const text = await extractDocumentText(doc);
-          if (text) sections.push(`### Document: ${doc.title} (${doc.originalName})\n${text}`);
-        } catch (err) {
-          sections.push(`### Document: ${doc.title}\n[Could not read: ${err.message}]`);
-        }
+      if (rag.topChunks.length > 0) {
+        const chunkText = rag.topChunks
+          .map((c) => `[${c.originalName} · chunk ${c.chunkIndex + 1}]\n${c.text}`)
+          .join("\n\n");
+        sections.push(`### Most Relevant Document Excerpts\n${chunkText}`);
       }
     }
 

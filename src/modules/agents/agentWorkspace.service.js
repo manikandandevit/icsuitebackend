@@ -9,7 +9,7 @@ import { AgentRun } from "./agentRun.model.js";
 import { agentService } from "./agent.service.js";
 import { agentActionService } from "./agentAction.service.js";
 import { agentKnowledge } from "./agentKnowledge.service.js";
-import { executeAgentTool, getAgentToolDefinitions } from "./agentTools.service.js";
+import { executeAgentTool, getAgentToolDefinitions, buildCapabilityDirectives } from "./agentTools.service.js";
 
 const isId = (id) => mongoose.Types.ObjectId.isValid(id);
 const isSuperadmin = (actor) => actor?.typeofUser === "superadmin";
@@ -128,7 +128,10 @@ export const agentWorkspaceService = {
   async runAgent(actor, agentId) {
     await ensureAccessible(actor, agentId);
     const startedAt = Date.now();
-    const { agent, contextText } = await agentKnowledge.buildContext(agentId);
+    const { agent, contextText } = await agentKnowledge.buildContext(
+      agentId,
+      "assessment risks profitability findings recommendations"
+    );
     if (!agent) throw ApiError.notFound("Agent not found");
 
     const tools = getAgentToolDefinitions(agent);
@@ -159,6 +162,7 @@ export const agentWorkspaceService = {
       agent.description ? `Objective: ${agent.description}` : "",
       agent.instructions ? `Instructions: ${agent.instructions}` : "",
       `Enabled Capabilities: ${(agent.capabilities || []).join(", ") || "General analysis"}`,
+      buildCapabilityDirectives(agent),
       `Active Automation Rules:\n${rulesText}`,
       "Formatting & length rules (strict): Keep it short and crisp (max 4 to 6 brief points, 1 short sentence per point). Plain text only, no Markdown tables, no ** or ##, no HTML tags.",
       contextText

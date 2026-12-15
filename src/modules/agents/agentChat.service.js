@@ -4,7 +4,7 @@ import { askGroqWithTools } from "../../utils/groq.js";
 import { AgentChat } from "./agentChat.model.js";
 import { agentService } from "./agent.service.js";
 import { agentKnowledge } from "./agentKnowledge.service.js";
-import { executeAgentTool, getAgentToolDefinitions } from "./agentTools.service.js";
+import { executeAgentTool, getAgentToolDefinitions, buildCapabilityDirectives } from "./agentTools.service.js";
 
 // Same names the Knowledge Source page uses
 const CONNECTOR_LABELS = {
@@ -57,6 +57,7 @@ const toMessage = (m) => ({
   text: m.text,
   steps: m.steps || [],
   pendingApproval: m.pendingApproval || null,
+  report: m.report || null,
   createdAt: m.createdAt,
 });
 
@@ -123,10 +124,12 @@ export const agentChatService = {
     const chat = await findChat(userId, agentId, chatId);
     const hadUserMessage = chat.messages.some((m) => m.role === "user");
 
-    const { agent, contextText } = await agentKnowledge.buildContext(agentId);
+    const { agent, contextText } = await agentKnowledge.buildContext(agentId, text);
     const tools = getAgentToolDefinitions(agent);
+    const capabilityDirectives = buildCapabilityDirectives(agent);
     const steps = [];
     let pendingApproval = null;
+    let generatedReport = null;
 
     if (contextText) {
       steps.push({
@@ -138,7 +141,7 @@ export const agentChatService = {
 
     const formatRules = [
       "Formatting & length rules (strict):",
-      "- Keep every reply VERY short, simple, and direct (maximum 3 to 5 brief points).",
+      "- Keep normal chat replies short and direct (3 to 5 brief points, 1 sentence per point). Exception: when calling generate_structured_report, make all sections and points thorough, data-rich, and tailored to the user's exact question.",
       "- Write only 1 short sentence per point (max ~18 words). No long paragraphs, no intro/outro fluff.",
       "- Use plain text with numbered points (1., 2., 3.) or bullets (•) only. Do NOT use Markdown tables (| ... |), HTML tags (<br>, <b>), or raw markdown (** or ##).",
       "- You are an AI Agent with tools. Use get_district_weather for any city/district weather, list_team_assignees + assign_work_task to assign work, and send_email_alert to send emails.",
@@ -148,6 +151,7 @@ export const agentChatService = {
       `You are "${agent?.name || "Assistant"}".`,
       agent?.description ? `Description: ${agent.description}` : "",
       agent?.instructions ? `Instructions: ${agent.instructions}` : "",
+      capabilityDirectives,
       formatRules,
       contextText
         ? `Knowledge Sources attached to this agent:\n\n=== KNOWLEDGE SOURCES ===\n${contextText}`
@@ -194,6 +198,7 @@ export const agentChatService = {
           });
 
           if (result.step) steps.push(result.step);
+          if (result.report) generatedReport = result.report;
           if (result.pendingApproval && !pendingApproval) {
             pendingApproval = result.pendingApproval;
           }
@@ -216,7 +221,7 @@ export const agentChatService = {
     }
 
     chat.messages.push({ role: "user", text });
-    chat.messages.push({ role: "agent", text: replyText, steps, pendingApproval });
+    chat.messages.push({ role: "agent", text: replyText, steps, pendingApproval, report: generatedReport });
     if (!hadUserMessage && chat.title === "New chat") chat.title = text.slice(0, 60);
     await chat.save();
     return toDto(chat);

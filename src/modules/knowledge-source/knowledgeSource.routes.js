@@ -89,6 +89,11 @@ router.delete(
   requirePermission("knowledge_source", "add"),
   knowledgeSourceController.deleteDocument
 );
+router.post(
+  "/demo/:provider/connect",
+  requirePermission("knowledge_source", "add"),
+  knowledgeSourceController.connectDemo
+);
 router.delete(
   "/:provider",
   requirePermission("knowledge_source", "add"),

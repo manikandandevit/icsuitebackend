@@ -14,7 +14,7 @@ async function callGroqModel({ model, systemPrompt, messages, tools }) {
   const payload = {
     model,
     temperature: 0.3,
-    max_tokens: 1500,
+    max_tokens: 2200,
     messages: [{ role: "system", content: systemPrompt }, ...messages],
   };
 

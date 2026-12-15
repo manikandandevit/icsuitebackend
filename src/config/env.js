@@ -35,6 +35,9 @@ export const env = {
     apiKey: process.env.GROQ_API_KEY || "",
     model: process.env.GROQ_MODEL || "openai/gpt-oss-120b",
   },
+  gemini: {
+    apiKey: process.env.GEMINI_API_KEY || "",
+  },
   nodeEnv: process.env.NODE_ENV || "development",
 };
 

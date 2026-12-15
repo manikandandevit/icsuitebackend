@@ -9,6 +9,9 @@ const internalDocumentSchema = new mongoose.Schema(
     storedName: { type: String, required: true },
     mimeType: { type: String, default: "application/octet-stream" },
     size: { type: Number, default: 0 },
+    summary: { type: String, default: "" },
+    chunkCount: { type: Number, default: 0 },
+    indexedAt: { type: Date, default: null },
   },
   { timestamps: true, collection: "InternalDocument" }
 );

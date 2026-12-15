@@ -29,6 +29,7 @@ const messageSchema = new mongoose.Schema(
     text: { type: String, required: true },
     steps: { type: [stepSchema], default: [] },
     pendingApproval: { type: pendingApprovalSchema, default: null },
+    report: { type: mongoose.Schema.Types.Mixed, default: null },
   },
   { timestamps: { createdAt: true, updatedAt: false } }
 );
