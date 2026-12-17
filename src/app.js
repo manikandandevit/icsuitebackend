@@ -11,6 +11,7 @@ import permissionsRoutes from "./modules/permissions/permissions.routes.js";
 import auditLogRoutes from "./modules/audit-logs/auditLog.routes.js";
 import knowledgeSourceRoutes from "./modules/knowledge-source/knowledgeSource.routes.js";
 import agentRoutes from "./modules/agents/agent.routes.js";
+import settingsRoutes from "./modules/settings/aiSettings.routes.js";
 import { notFoundHandler, errorHandler } from "./middlewares/error.middleware.js";
 import { createRequire } from 'module';
 
@@ -35,6 +36,7 @@ app.use("/api/permissions", permissionsRoutes);
 app.use("/api/audit-logs", auditLogRoutes);
 app.use("/api/knowledge-source", knowledgeSourceRoutes);
 app.use("/api/agents", agentRoutes);
+app.use("/api/settings", settingsRoutes);
 
 app.use(notFoundHandler);
 app.use(errorHandler);

@@ -20,6 +20,13 @@ const auditLogSchema = new mongoose.Schema(
     target: { type: String, default: "", trim: true },
     status: { type: String, enum: ["SUCCESS", "FAILED"], default: "SUCCESS" },
     meta: { type: auditMetaSchema, default: () => ({}) },
+    aiUsage: {
+      provider: { type: String, default: "" },
+      model: { type: String, default: "" },
+      promptTokens: { type: Number, default: 0 },
+      completionTokens: { type: Number, default: 0 },
+      totalTokens: { type: Number, default: 0 },
+    },
   },
   { timestamps: true, collection: "AuditLog" }
 );

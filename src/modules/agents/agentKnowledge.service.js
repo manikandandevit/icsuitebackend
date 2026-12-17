@@ -92,7 +92,7 @@ async function getGoogleToken(ownerId, provider) {
   return conn.accessToken;
 }
 
-async function fetchGoogleDriveOrSlides(ownerId, provider) {
+async function fetchGoogleDriveOrSlides(ownerId, provider, selectedDriveIds = []) {
   const token = await getGoogleToken(ownerId, provider);
   if (!token) return `[${provider}: not connected or expired]`;
 
@@ -101,7 +101,7 @@ async function fetchGoogleDriveOrSlides(ownerId, provider) {
     ? "mimeType = 'application/vnd.google-apps.presentation' and trashed = false"
     : "trashed = false";
   const params = new URLSearchParams({
-    pageSize: "10",
+    pageSize: "50",
     fields: "files(id,name,mimeType)",
     q,
   });
@@ -115,7 +115,11 @@ async function fetchGoogleDriveOrSlides(ownerId, provider) {
     return `[${provider} error: ${listData?.error?.message || listRes.status}]`;
   }
 
-  const files = listData.files || [];
+  let files = listData.files || [];
+  if (provider === "google_drive" && Array.isArray(selectedDriveIds) && selectedDriveIds.length > 0) {
+    const idSet = new Set(selectedDriveIds);
+    files = files.filter((f) => idSet.has(f.id));
+  }
   if (files.length === 0) return `[${provider}: no files found]`;
 
   const lines = [`[${provider} files]: ${files.map((f) => f.name).join(", ")}`];
@@ -195,7 +199,7 @@ export const agentKnowledge = {
     for (const provider of agent.connectors || []) {
       try {
         if (provider === "google_drive" || provider === "google_slides") {
-          sections.push(await fetchGoogleDriveOrSlides(ownerId, provider));
+          sections.push(await fetchGoogleDriveOrSlides(ownerId, provider, agent.driveFileIds || []));
         } else if (provider === "google_weather") {
           const weather = await knowledgeSourceService.getWeather(ownerId, {});
           sections.push(`### Google Weather API:\n${truncate(JSON.stringify(weather), 2000)}`);

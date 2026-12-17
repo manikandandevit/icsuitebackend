@@ -5,7 +5,7 @@ import { sendAgentAlertEmail } from "../../utils/mailer.js";
 
 const CAPABILITY_GUIDANCE = {
   retrieve_information:
-    "Retrieve Information: Search attached folders/knowledge sources accurately and cite document names.",
+    "Retrieve Information: Search attached folders/knowledge sources accurately. Name a source document only when it helps the answer or the user asks; never append a list of sources.",
   analyse_data:
     "Analyse Data: Compare metrics, spot patterns, and break down key numbers clearly.",
   identify_risks:
@@ -15,7 +15,7 @@ const CAPABILITY_GUIDANCE = {
   recommend_actions:
     "Recommend Actions: Provide concrete next steps and offer or assign follow-up work tasks.",
   generate_reports:
-    "Generate Reports: Use generate_structured_report when the user asks for a formal report (Profitability, Due Diligence, Risk, Executive Brief).",
+    "Generate Documents: Use generate_document whenever the user asks for any written document, of whatever kind they name.",
   execute_tasks:
     "Execute Tasks: Carry out authorised system actions (assigning tasks, sending alerts) via tools.",
   automate_workflows:
@@ -25,6 +25,52 @@ const CAPABILITY_GUIDANCE = {
   follow_up_escalate:
     "Follow-up & Escalate: Use get_pending_actions to check open tasks and escalate/follow up.",
 };
+
+export const DOCUMENT_TOOL = "generate_document";
+
+const cleanText = (v) => (v === null || v === undefined ? "" : String(v).trim());
+const cleanList = (v) => (Array.isArray(v) ? v.map(cleanText).filter(Boolean) : []);
+
+// Keeps only the parts the model actually filled in, so every document has its own shape
+function normalizeDocument(args) {
+  const sections = (Array.isArray(args.sections) ? args.sections : [])
+    .map((s) => {
+      const columns = cleanList(s?.table?.columns);
+      const rows = (Array.isArray(s?.table?.rows) ? s.table.rows : [])
+        .filter(Array.isArray)
+        .map((r) => r.map(cleanText));
+      return {
+        heading: cleanText(s?.heading),
+        paragraphs: cleanList(s?.paragraphs),
+        points: cleanList(s?.points),
+        numbered: s?.numbered === true,
+        ...(columns.length && rows.length ? { table: { columns, rows } } : {}),
+      };
+    })
+    .filter((s) => s.paragraphs.length || s.points.length || s.table);
+
+  return {
+    title: cleanText(args.title),
+    reportType: cleanText(args.documentType),
+    highlights: (Array.isArray(args.highlights) ? args.highlights : [])
+      .map((h) => ({ label: cleanText(h?.label), value: cleanText(h?.value) }))
+      .filter((h) => h.label && h.value),
+    sections,
+    generatedAt: new Date().toISOString(),
+  };
+}
+
+// Turns a saved document back into tool arguments, so a follow-up like "make it shorter" can revise it
+export function documentToToolArgs(doc) {
+  const sections = [...(doc.sections || [])];
+  if (doc.executiveSummary) sections.unshift({ paragraphs: [doc.executiveSummary] });
+  return {
+    title: doc.title,
+    documentType: doc.reportType,
+    ...(doc.highlights?.length ? { highlights: doc.highlights } : {}),
+    sections,
+  };
+}
 
 export function buildCapabilityDirectives(agent) {
   const caps = agent?.capabilities || [];
@@ -40,21 +86,38 @@ export function getAgentToolDefinitions(agent) {
   const tools = [];
 
   if (hasCap("retrieve_information") || hasCap("analyse_data")) {
-    tools.push({
-      type: "function",
-      function: {
-        name: "search_knowledge_docs",
-        description:
-          "Search inside the agent's attached Document Folders using hybrid vector + keyword search for specific facts, numbers, profitability, risks, or clauses.",
-        parameters: {
-          type: "object",
-          properties: {
-            query: { type: "string", description: "Search query or topic to look up in documents" },
+    tools.push(
+      {
+        type: "function",
+        function: {
+          name: "search_knowledge_docs",
+          description:
+            "Search inside the agent's attached Document Folders using hybrid vector + keyword search for specific facts, numbers, profitability, risks, or clauses.",
+          parameters: {
+            type: "object",
+            properties: {
+              query: { type: "string", description: "Search query or topic to look up in documents" },
+            },
+            required: ["query"],
           },
-          required: ["query"],
         },
       },
-    });
+      {
+        type: "function",
+        function: {
+          name: "fetch_webpage_link",
+          description:
+            "Fetch and scrape readable text content from a public http/https URL found inside an attached document or provided by the user.",
+          parameters: {
+            type: "object",
+            properties: {
+              url: { type: "string", description: "Public http:// or https:// URL to scrape" },
+            },
+            required: ["url"],
+          },
+        },
+      }
+    );
   }
 
   if (hasCap("retrieve_information") || hasCap("forecast_outcomes") || hasCap("analyse_data") || hasCap("monitor_alert")) {
@@ -82,50 +145,54 @@ export function getAgentToolDefinitions(agent) {
     tools.push({
       type: "function",
       function: {
-        name: "generate_structured_report",
+        name: DOCUMENT_TOOL,
         description:
-          "Generate a detailed, multi-section structured report with custom section headings tailored directly to the user's question. Provide 4 to 6 thorough, data-backed points per section.",
+          "Deliver a finished document to the user as a downloadable file. Works for any kind of document the user names. You decide the structure: use only the parts that kind of document really needs.",
         parameters: {
           type: "object",
           properties: {
-            reportTitle: { type: "string", description: "Title of the report matching the user's request" },
-            reportType: { type: "string", description: "Report category, e.g. Profitability, Due Diligence, Risk, Valuation" },
-            executiveSummary: { type: "string", description: "Detailed 3-4 sentence executive summary with key numbers" },
+            title: { type: "string", description: "Title of the document itself" },
+            documentType: {
+              type: "string",
+              description: "The kind of document the user asked for, in the user's own terms",
+            },
             highlights: {
               type: "array",
-              description: "3 to 4 key KPI highlight metrics extracted from the sources (e.g. Revenue: $392.8B, Margin: 33.5%)",
+              description: "Optional key figures shown at the top. Leave out unless this kind of document normally opens with figures.",
               items: {
                 type: "object",
                 properties: {
-                  label: { type: "string", description: "Short metric name" },
-                  value: { type: "string", description: "Formatted metric value" },
+                  label: { type: "string" },
+                  value: { type: "string" },
                 },
                 required: ["label", "value"],
               },
             },
             sections: {
               type: "array",
-              description: "4 to 6 topic-specific sections whose headings are chosen dynamically based on the user's question (never generic headings)",
+              description:
+                "The complete content in reading order. Number of sections, headings and style follow the kind of document and the user's request.",
               items: {
                 type: "object",
                 properties: {
-                  heading: { type: "string", description: "Specific heading tailored to the user's question" },
-                  points: {
-                    type: "array",
-                    items: { type: "string" },
-                    description: "4 to 6 detailed point-by-point facts, numbers, and analysis for this section",
+                  heading: { type: "string", description: "Leave out where the document would have no heading, e.g. in a letter" },
+                  paragraphs: { type: "array", items: { type: "string" }, description: "Running text" },
+                  points: { type: "array", items: { type: "string" }, description: "List items, only where a list reads better than text" },
+                  numbered: { type: "boolean", description: "true when the order of the points matters" },
+                  table: {
+                    type: "object",
+                    description: "Only for content that is naturally tabular",
+                    properties: {
+                      columns: { type: "array", items: { type: "string" } },
+                      rows: { type: "array", items: { type: "array", items: { type: "string" } } },
+                    },
+                    required: ["columns", "rows"],
                   },
                 },
-                required: ["heading", "points"],
               },
             },
-            sourcesCited: {
-              type: "array",
-              items: { type: "string" },
-              description: "Exact document filenames, APIs, or connectors used to build this report",
-            },
           },
-          required: ["reportTitle", "reportType", "executiveSummary", "sections"],
+          required: ["title", "documentType", "sections"],
         },
       },
     });
@@ -246,49 +313,24 @@ export async function executeAgentTool({
     };
   }
 
-  if (toolName === "generate_structured_report") {
-    const title = String(args.reportTitle || "Agent Report").trim();
-    const type = String(args.reportType || "Analysis").trim();
-    const sections = Array.isArray(args.sections)
-      ? args.sections
-          .filter((s) => s?.heading && Array.isArray(s?.points))
-          .map((s) => ({
-            heading: String(s.heading).trim(),
-            points: s.points.map((p) => String(p).trim()).filter(Boolean),
-          }))
-      : [];
-    const highlights = Array.isArray(args.highlights)
-      ? args.highlights
-          .filter((h) => h?.label && h?.value)
-          .slice(0, 4)
-          .map((h) => ({ label: String(h.label).trim(), value: String(h.value).trim() }))
-      : [];
-    const sourcesCited = Array.isArray(args.sourcesCited)
-      ? args.sourcesCited.map((s) => String(s).trim()).filter(Boolean)
-      : [];
-    const report = {
-      title,
-      reportType: type,
-      executiveSummary: String(args.executiveSummary || "").trim(),
-      highlights,
-      sections,
-      sourcesCited,
-      keyFindings: Array.isArray(args.keyFindings) ? args.keyFindings : [],
-      recommendations: Array.isArray(args.recommendations) ? args.recommendations : [],
-      generatedAt: new Date().toISOString(),
-    };
+  if (toolName === DOCUMENT_TOOL) {
+    const report = normalizeDocument(args);
+    if (!report.title || !report.sections.length) {
+      return {
+        step: { icon: "⚠️", label: "Document Incomplete", detail: "No usable content was produced" },
+        output: JSON.stringify({
+          error: "The document was empty or cut off. Call the tool again with a title and complete sections, written more concisely.",
+        }),
+      };
+    }
     return {
       report,
       step: {
-        icon: "📊",
-        label: `Generated ${type} Report`,
-        detail: `${title} (${sections.length} sections)`,
+        icon: "📄",
+        label: `Prepared ${report.reportType || "Document"}`,
+        detail: report.title,
       },
-      output: JSON.stringify({
-        ok: true,
-        ...report,
-        note: "A detailed multi-section downloadable report card is attached automatically. Keep your chat message to a 1-2 line summary.",
-      }),
+      output: JSON.stringify({ ok: true, note: "Delivered to the user. Finish any other steps they asked for; write nothing about the document." }),
     };
   }
 
@@ -451,6 +493,79 @@ export async function executeAgentTool({
       step: { icon: "📧", label: `Sent Email to ${toEmail}`, detail: subject },
       output: JSON.stringify({ ok: true, sentTo: toEmail, subject }),
     };
+  }
+
+  if (toolName === "fetch_webpage_link") {
+    const rawUrl = String(args.url || "").trim();
+    let parsed;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      return {
+        step: { icon: "⚠️", label: "Invalid URL", detail: rawUrl },
+        output: JSON.stringify({ error: "Invalid URL" }),
+      };
+    }
+
+    const host = parsed.hostname.toLowerCase();
+    const isBlockedHost =
+      (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+      host === "localhost" ||
+      host === "127.0.0.1" ||
+      host === "0.0.0.0" ||
+      host === "::1" ||
+      host.endsWith(".local") ||
+      host.endsWith(".internal") ||
+      /^(10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host);
+
+    if (isBlockedHost) {
+      return {
+        step: { icon: "⚠️", label: "Blocked URL", detail: host },
+        output: JSON.stringify({ error: "Only public http/https URLs are allowed" }),
+      };
+    }
+
+    try {
+      const res = await fetch(parsed.toString(), {
+        headers: {
+          "User-Agent": "iC-Suite-Agent/1.0 (+https://icsuite.ai)",
+          Accept: "text/html,application/xhtml+xml,text/plain,application/json",
+        },
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!res.ok) {
+        return {
+          step: { icon: "⚠️", label: `Link Fetch Failed (${res.status})`, detail: host },
+          output: JSON.stringify({ error: `HTTP ${res.status} from ${host}` }),
+        };
+      }
+      const rawText = await res.text();
+      const titleMatch = rawText.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+      const title = titleMatch ? titleMatch[1].replace(/\s+/g, " ").trim() : host;
+      const cleaned = rawText
+        .replace(/<script[\s\S]*?<\/script>/gi, " ")
+        .replace(/<style[\s\S]*?<\/style>/gi, " ")
+        .replace(/<noscript[\s\S]*?<\/noscript>/gi, " ")
+        .replace(/<svg[\s\S]*?<\/svg>/gi, " ")
+        .replace(/<[^>]+>/g, " ")
+        .replace(/&nbsp;/gi, " ")
+        .replace(/&amp;/gi, "&")
+        .replace(/&lt;/gi, "<")
+        .replace(/&gt;/gi, ">")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 6000);
+
+      return {
+        step: { icon: "🌐", label: `Scraped Link: ${host}`, detail: title.slice(0, 80) },
+        output: JSON.stringify({ url: parsed.toString(), title, content: cleaned }),
+      };
+    } catch (err) {
+      return {
+        step: { icon: "⚠️", label: "Link Scrape Error", detail: host },
+        output: JSON.stringify({ error: err.message || "Failed to fetch URL" }),
+      };
+    }
   }
 
   return {

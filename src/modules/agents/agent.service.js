@@ -11,11 +11,31 @@ import { CustomApiConnection } from "../knowledge-source/customApi.model.js";
 const isId = (id) => mongoose.Types.ObjectId.isValid(id);
 const isSuperadmin = (actor) => actor.typeofUser === "superadmin";
 
+function maskKey(key) {
+  if (!key || key.length < 8) return key ? "••••••••" : "";
+  return `${key.slice(0, 6)}••••••${key.slice(-4)}`;
+}
+
 // Which agents this person can see: superadmins see all, others see their own and ones shared with them
 const visibleFilter = (actor) =>
   isSuperadmin(actor) ? {} : { $or: [{ userId: actor.id }, { allowedUserIds: actor.id }] };
 
 const canManage = (actor, agent) => isSuperadmin(actor) || agent.userId.toString() === actor.id;
+
+export async function trackAgentTokens({ agentId, provider = "", model = "", promptTokens = 0, completionTokens = 0, totalTokens = 0 }) {
+  if (!agentId || (!promptTokens && !completionTokens && !totalTokens)) return;
+  await Agent.findByIdAndUpdate(agentId, {
+    $inc: {
+      "tokenUsage.promptTokens": Number(promptTokens) || 0,
+      "tokenUsage.completionTokens": Number(completionTokens) || 0,
+      "tokenUsage.totalTokens": Number(totalTokens) || 0,
+    },
+    $set: {
+      "tokenUsage.lastProvider": provider || "",
+      "tokenUsage.lastModel": model || "",
+    },
+  });
+}
 
 // Keep only sources that really belong to this user (and connectors that are connected)
 async function cleanSources(userId, { connectors = [], folderIds = [], documentIds = [], customApiIds = [] }) {
@@ -47,10 +67,14 @@ function toDto(agent, maps, actor) {
     ownerId: agent.userId.toString(),
     ownerName: maps.users.get(agent.userId.toString())?.userName || "",
     name: agent.name,
+    platform: agent.platform || "agriculture",
     description: agent.description,
     instructions: agent.instructions,
+    purpose: agent.purpose || "",
+    control: agent.control || "",
     isActive: agent.isActive,
     connectors: agent.connectors,
+    driveFileIds: agent.driveFileIds || [],
     folders: (agent.folderIds || []).map((id) => maps.folders.get(id.toString())).filter(Boolean),
     documents: agent.documentIds.map((id) => maps.docs.get(id.toString())).filter(Boolean),
     customApis: agent.customApiIds.map((id) => maps.apis.get(id.toString())).filter(Boolean),
@@ -67,6 +91,19 @@ function toDto(agent, maps, actor) {
       enabled: r.enabled !== false,
     })),
     canManage: canManage(actor, agent),
+    aiConfig: {
+      provider: agent.aiConfig?.provider || "",
+      model: agent.aiConfig?.model || "",
+      hasApiKey: Boolean(agent.aiConfig?.apiKey),
+      maskedApiKey: maskKey(agent.aiConfig?.apiKey || ""),
+    },
+    tokenUsage: {
+      promptTokens: agent.tokenUsage?.promptTokens || 0,
+      completionTokens: agent.tokenUsage?.completionTokens || 0,
+      totalTokens: agent.tokenUsage?.totalTokens || 0,
+      lastProvider: agent.tokenUsage?.lastProvider || "",
+      lastModel: agent.tokenUsage?.lastModel || "",
+    },
     createdAt: agent.createdAt,
     updatedAt: agent.updatedAt,
   };
@@ -138,11 +175,22 @@ export const agentService = {
     const created = await Agent.create({
       userId: actor.id,
       name: body.name,
+      platform: body.platform || "agriculture",
       description: body.description || "",
       instructions: body.instructions,
+      purpose: body.purpose || "",
+      control: body.control || "",
       capabilities: body.capabilities || [],
       executionMode: body.executionMode || "hybrid",
       requireHumanApproval: body.requireHumanApproval ?? true,
+      driveFileIds: Array.isArray(body.driveFileIds) ? body.driveFileIds : [],
+      aiConfig: body.aiConfig?.provider
+        ? {
+          provider: body.aiConfig.provider,
+          apiKey: body.aiConfig.apiKey || "",
+          model: body.aiConfig.model || "",
+        }
+        : { provider: "", apiKey: "", model: "" },
       isActive: body.isActive ?? true,
       allowedUserIds,
       ...sources,
@@ -156,14 +204,32 @@ export const agentService = {
 
     for (const key of [
       "name",
+      "platform",
       "description",
       "instructions",
+      "purpose",
+      "control",
+      "driveFileIds",
       "capabilities",
       "executionMode",
       "requireHumanApproval",
       "isActive",
     ]) {
       if (body[key] !== undefined) agent[key] = body[key];
+    }
+    if (body.aiConfig !== undefined) {
+      const nextProvider = body.aiConfig?.provider || "";
+      if (!nextProvider) {
+        agent.aiConfig = { provider: "", apiKey: "", model: "" };
+      } else {
+        const incomingKey = (body.aiConfig.apiKey || "").trim();
+        const existingKey = agent.aiConfig?.provider === nextProvider ? agent.aiConfig?.apiKey || "" : "";
+        agent.aiConfig = {
+          provider: nextProvider,
+          apiKey: incomingKey || existingKey,
+          model: (body.aiConfig.model || "").trim(),
+        };
+      }
     }
     if (body.connectors || body.folderIds || body.documentIds || body.customApiIds) {
       // Sources always belong to the agent's creator

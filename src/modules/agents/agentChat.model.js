@@ -26,7 +26,14 @@ const pendingApprovalSchema = new mongoose.Schema(
 const messageSchema = new mongoose.Schema(
   {
     role: { type: String, enum: ["user", "agent"], required: true },
-    text: { type: String, required: true },
+    // A message that carries a document has no chat text
+    text: {
+      type: String,
+      default: "",
+      required: function () {
+        return !this.report;
+      },
+    },
     steps: { type: [stepSchema], default: [] },
     pendingApproval: { type: pendingApprovalSchema, default: null },
     report: { type: mongoose.Schema.Types.Mixed, default: null },
