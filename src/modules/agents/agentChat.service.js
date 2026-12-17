@@ -2,9 +2,16 @@ import mongoose from "mongoose";
 import { ApiError } from "../../utils/ApiError.js";
 import { askGroqWithTools } from "../../utils/groq.js";
 import { AgentChat } from "./agentChat.model.js";
-import { agentService } from "./agent.service.js";
+import { agentService, trackAgentTokens } from "./agent.service.js";
+import { auditLogService } from "../audit-logs/auditLog.service.js";
 import { agentKnowledge } from "./agentKnowledge.service.js";
-import { executeAgentTool, getAgentToolDefinitions, buildCapabilityDirectives } from "./agentTools.service.js";
+import {
+  DOCUMENT_TOOL,
+  executeAgentTool,
+  getAgentToolDefinitions,
+  buildCapabilityDirectives,
+  documentToToolArgs,
+} from "./agentTools.service.js";
 
 // Same names the Knowledge Source page uses
 const CONNECTOR_LABELS = {
@@ -16,6 +23,8 @@ const CONNECTOR_LABELS = {
   google_air_quality: "Air Quality API",
   google_pollen: "Pollen API",
   google_earth_engine: "Google Earth Engine",
+  acra: "ACRA",
+  crif_bizinsights: "CRIF BizInsights",
 };
 
 const isId = (id) => mongoose.Types.ObjectId.isValid(id);
@@ -36,6 +45,10 @@ async function greetingFor(actor, agentId) {
     : "I don't have any knowledge sources yet.";
   return `Hi! I'm ${agent.name}. ${sourceLine} How can I help you?`;
 }
+
+// One round = one AI call. Several documents in one message each need their own round, plus searches before them.
+const MAX_AGENT_ROUNDS = 8;
+const DOCUMENT_MAX_TOKENS = 6000;
 
 // Chats are private to each person, but they can only chat with agents they have access to
 async function ensureAgent(actor, agentId) {
@@ -129,9 +142,13 @@ export const agentChatService = {
     const capabilityDirectives = buildCapabilityDirectives(agent);
     const steps = [];
     let pendingApproval = null;
-    let generatedReport = null;
+    const documents = [];
 
-    if (contextText) {
+    const isGreeting = /^(hi+|hello+|hey+|good\s*(morning|afternoon|evening)|thanks?|thank\s*you|ok(ay)?)[!.,\s]*$/i.test(
+      text.trim()
+    );
+
+    if (contextText && !isGreeting) {
       steps.push({
         icon: "📚",
         label: "Checked Knowledge Sources",
@@ -139,18 +156,41 @@ export const agentChatService = {
       });
     }
 
+    const canCreateDocuments = tools.some((t) => t.function.name === DOCUMENT_TOOL);
+    let documentFailed = false;
+
     const formatRules = [
-      "Formatting & length rules (strict):",
-      "- Keep normal chat replies short and direct (3 to 5 brief points, 1 sentence per point). Exception: when calling generate_structured_report, make all sections and points thorough, data-rich, and tailored to the user's exact question.",
-      "- Write only 1 short sentence per point (max ~18 words). No long paragraphs, no intro/outro fluff.",
-      "- Use plain text with numbered points (1., 2., 3.) or bullets (•) only. Do NOT use Markdown tables (| ... |), HTML tags (<br>, <b>), or raw markdown (** or ##).",
-      "- You are an AI Agent with tools. Use get_district_weather for any city/district weather, list_team_assignees + assign_work_task to assign work, and send_email_alert to send emails.",
+      "How to respond:",
+      "- First work out what the user wants as the result: a conversation, an answer, or a document. Deliver exactly that and nothing else.",
+      "- Conversation or small talk: one short friendly sentence.",
+      "- Question: answer it directly and briefly, using only as many points as it needs.",
+      canCreateDocuments
+        ? `- Document (the user asks you to prepare, create, draft, write, generate or revise any kind of document, in any language): call ${DOCUMENT_TOOL}. Never write the document in the chat.`
+        : "- Document (the user asks you to prepare any kind of document): write the complete document as your reply, starting with its title. The brevity rule does not apply.",
+      "",
+      "When you create a document:",
+      "- The kind of document is whatever the user named. If they asked for a proposal, it is a proposal, not a report about the topic; the same holds for every other kind. If they named no kind, choose the one that best fits their purpose.",
+      "- Build it the way a professional would write that kind of document: its usual parts, order, tone and level of detail. Do not reuse one fixed outline for different kinds.",
+      "- Follow any structure, length, audience or language the user gives. Otherwise write in professional English, even if the request is in another language or mixed.",
+      "- Write final content only: no comments about the document, how it was made, or which files were used. Include a sources section only if the user asks for one.",
+      "- Take facts and figures from the knowledge sources and tools; search them first if the excerpts below are not enough. Never invent facts. Where a needed detail is unknown, put a short placeholder in square brackets, e.g. [Client name].",
+      "- If the user asks for several documents, deliver every one of them, each in its own call, one after another.",
+      "- To change a document from earlier in this chat, deliver the full updated document again.",
+      "",
+      "Always:",
+      "- No introductions, closing remarks, status messages or source lists that the user did not ask for.",
+      "- Plain text only: no Markdown tables, no ** or ##, no HTML tags.",
+      "- Use your other tools when the request needs them: reading links, weather, assigning work, sending email.",
     ].join("\n");
 
     const systemParts = [
       `You are "${agent?.name || "Assistant"}".`,
       agent?.description ? `Description: ${agent.description}` : "",
       agent?.instructions ? `Instructions: ${agent.instructions}` : "",
+      agent?.purpose ? `=== AGENT PURPOSE (OPERATIONAL SCOPE) ===\n${agent.purpose}` : "",
+      agent?.control
+        ? `=== AGENT CONTROLS & GUARDRAILS (STRICTLY ENFORCE) ===\n${agent.control}\nYou MUST strictly obey every control above. Never violate these restrictions or issue prohibited conclusions.`
+        : "",
       capabilityDirectives,
       formatRules,
       contextText
@@ -158,25 +198,69 @@ export const agentChatService = {
         : "No static knowledge sources were preloaded. Use your tools when needed, or answer clearly if the information is unavailable.",
     ].filter(Boolean);
 
-    const history = chat.messages.slice(-4).map((m) => ({
-      role: m.role === "agent" ? "assistant" : "user",
-      content: m.text,
-    }));
+    // Earlier documents go back as the tool call that made them. The latest keeps its content so it can be revised.
+    const recent = chat.messages.slice(-4);
+    const lastDocument = recent.findLast((m) => m.report);
+    const history = recent.flatMap((m) => {
+      if (m.role !== "agent") return [{ role: "user", content: m.text }];
+      if (!m.report) return [{ role: "assistant", content: m.text }];
+      if (m !== lastDocument || !canCreateDocuments) {
+        return [{ role: "assistant", content: `(Delivered: ${m.report.title})` }];
+      }
+      const callId = `doc_${m._id}`;
+      return [
+        {
+          role: "assistant",
+          content: "",
+          tool_calls: [
+            {
+              id: callId,
+              type: "function",
+              function: { name: DOCUMENT_TOOL, arguments: JSON.stringify(documentToToolArgs(m.report)) },
+            },
+          ],
+        },
+        { role: "tool", tool_call_id: callId, content: JSON.stringify({ ok: true }) },
+      ];
+    });
 
     const loopMessages = [...history, { role: "user", content: text }];
     let replyText = "";
+    let promptTokens = 0;
+    let completionTokens = 0;
+    let totalTokens = 0;
+    let usedProvider = "";
+    let usedModel = "";
+    let askedAgain = false;
 
     try {
-      for (let stepIdx = 0; stepIdx < 4; stepIdx++) {
+      for (let stepIdx = 0; stepIdx < MAX_AGENT_ROUNDS; stepIdx++) {
         const res = await askGroqWithTools({
           systemPrompt: systemParts.join("\n\n"),
           messages: loopMessages,
           tools,
+          aiConfig: agent?.aiConfig,
+          ...(canCreateDocuments ? { maxTokens: DOCUMENT_MAX_TOKENS } : {}),
         });
+        if (res.usage) {
+          promptTokens += res.usage.promptTokens || 0;
+          completionTokens += res.usage.completionTokens || 0;
+          totalTokens += res.usage.totalTokens || 0;
+        }
+        if (res.provider) usedProvider = res.provider;
+        if (res.model) usedModel = res.model;
 
         if (!res.toolCalls.length) {
-          replyText = cleanAgentReply(res.content || "Done.");
-          break;
+          replyText = cleanAgentReply(res.content);
+          if (replyText || documents.length || pendingApproval || askedAgain) break;
+          // The model sometimes stops after searching without giving any result: ask for it once more
+          console.warn(`[agent chat] empty AI reply (model: ${res.model}, finish: ${res.finishReason})`);
+          askedAgain = true;
+          loopMessages.push({
+            role: "user",
+            content: "You have not given me the result yet. Using what you already found, deliver everything I asked for now. Do not repeat completed steps.",
+          });
+          continue;
         }
 
         loopMessages.push(res.rawMessage);
@@ -187,6 +271,8 @@ export const agentChatService = {
             parsedArgs = tc.function?.arguments ? JSON.parse(tc.function.arguments) : {};
           } catch {
             parsedArgs = {};
+            // Cut-off JSON must not be sent back: providers reject the whole conversation for it
+            tc.function.arguments = "{}";
           }
 
           const result = await executeAgentTool({
@@ -198,7 +284,12 @@ export const agentChatService = {
           });
 
           if (result.step) steps.push(result.step);
-          if (result.report) generatedReport = result.report;
+          if (result.report) {
+            documentFailed = false;
+            const sameTitle = documents.findIndex((d) => d.title === result.report.title);
+            if (sameTitle >= 0) documents[sameTitle] = result.report;
+            else documents.push(result.report);
+          } else if (tc.function?.name === DOCUMENT_TOOL) documentFailed = true;
           if (result.pendingApproval && !pendingApproval) {
             pendingApproval = result.pendingApproval;
           }
@@ -214,16 +305,50 @@ export const agentChatService = {
       if (!replyText) {
         replyText = pendingApproval
           ? `Approval needed before executing: ${pendingApproval.summary}. Please click Approve or Reject below.`
-          : "Completed the requested agent steps.";
+          : documentFailed
+            ? "I couldn't complete this document. Please try again, or ask for a shorter version."
+            : "The AI did not return a result. Please try again.";
       }
     } catch (err) {
       replyText = `Unable to reach AI service: ${err.message}`;
+      if (documents.length) steps.push({ icon: "⚠️", label: "Stopped early", detail: err.message || "AI service error" });
     }
 
+    // The document is the whole answer, so nothing the model says around it is shown
+    if (documents.length) replyText = "";
+
     chat.messages.push({ role: "user", text });
-    chat.messages.push({ role: "agent", text: replyText, steps, pendingApproval, report: generatedReport });
+    chat.messages.push({ role: "agent", text: replyText, steps, pendingApproval, report: documents[0] || null });
+    // Each further document gets its own card
+    for (const report of documents.slice(1)) chat.messages.push({ role: "agent", text: "", report });
     if (!hadUserMessage && chat.title === "New chat") chat.title = text.slice(0, 60);
     await chat.save();
+
+    if (totalTokens > 0) {
+      await trackAgentTokens({
+        agentId,
+        provider: usedProvider,
+        model: usedModel,
+        promptTokens,
+        completionTokens,
+        totalTokens,
+      });
+      await auditLogService.record({
+        actorId: userId,
+        module: "INTELLIGENT_HUB",
+        action: "Agent Chat AI",
+        target: agent.name,
+        status: "SUCCESS",
+        aiUsage: {
+          provider: usedProvider,
+          model: usedModel,
+          promptTokens,
+          completionTokens,
+          totalTokens,
+        },
+      });
+    }
+
     return toDto(chat);
   },
 

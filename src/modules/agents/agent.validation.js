@@ -4,9 +4,13 @@ const objectId = z.string().regex(/^[a-f\d]{24}$/i, "Invalid id");
 
 export const createAgentSchema = z.object({
   name: z.string().trim().min(2, "Agent name must be at least 2 characters").max(80, "Agent name must be at most 80 characters"),
+  platform: z.enum(["vanden", "isafety", "agriculture"]).optional().default("agriculture"),
   description: z.string().trim().max(300, "Description must be at most 300 characters").optional().default(""),
   instructions: z.string().trim().min(1, "Instructions are required").max(5000, "Instructions must be at most 5000 characters"),
+  purpose: z.string().trim().max(4000, "Purpose must be at most 4000 characters").optional().default(""),
+  control: z.string().trim().max(4000, "Control must be at most 4000 characters").optional().default(""),
   connectors: z.array(z.string().trim().min(1)).max(20).optional().default([]),
+  driveFileIds: z.array(z.string().trim().min(1)).max(200).optional().default([]),
   folderIds: z.array(objectId).max(100).optional().default([]),
   documentIds: z.array(objectId).max(200).optional().default([]),
   customApiIds: z.array(objectId).max(100).optional().default([]),
@@ -14,6 +18,13 @@ export const createAgentSchema = z.object({
   capabilities: z.array(z.string().trim().min(1)).max(30).optional().default([]),
   executionMode: z.enum(["on_demand", "autonomous", "hybrid"]).optional().default("hybrid"),
   requireHumanApproval: z.boolean().optional().default(true),
+  aiConfig: z
+    .object({
+      provider: z.enum(["", "groq", "openrouter", "openai"]).optional().default(""),
+      apiKey: z.string().trim().max(500).optional().default(""),
+      model: z.string().trim().max(150).optional().default(""),
+    })
+    .optional(),
   isActive: z.boolean().optional(),
 });
 
@@ -30,6 +41,20 @@ export const sendMessageSchema = z.object({
 export const resolveApprovalSchema = z.object({
   decision: z.enum(["approve", "reject"]),
 });
+
+const downloadTitle = z.string().trim().min(1).max(300);
+
+export const recordDownloadSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("document"), chatId: objectId, messageId: objectId }),
+  z.object({
+    kind: z.literal("attachment"),
+    agentId: objectId,
+    actionId: objectId,
+    fileName: z.string().trim().min(1).max(200),
+    title: downloadTitle,
+  }),
+  z.object({ kind: z.literal("file"), documentId: objectId, title: downloadTitle }),
+]);
 
 export const createAutomationRuleSchema = z.object({
   name: z.string().trim().min(2, "Rule name is required").max(120),

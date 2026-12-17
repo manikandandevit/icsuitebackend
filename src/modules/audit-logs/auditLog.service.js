@@ -20,6 +20,15 @@ function toAuditLogDto(log) {
     target: log.target || "—",
     status: log.status,
     meta: log.meta || { ip: "", device: "", browser: "", location: "" },
+    aiUsage: log.aiUsage?.totalTokens
+      ? {
+          provider: log.aiUsage.provider || "",
+          model: log.aiUsage.model || "",
+          promptTokens: log.aiUsage.promptTokens || 0,
+          completionTokens: log.aiUsage.completionTokens || 0,
+          totalTokens: log.aiUsage.totalTokens || 0,
+        }
+      : null,
     createdAt: log.createdAt,
   };
 }
@@ -35,6 +44,7 @@ export const auditLogService = {
     target = "",
     status = "SUCCESS",
     meta = null,
+    aiUsage = null,
   }) {
     try {
       let resolvedUserName = userName;
@@ -69,6 +79,15 @@ export const auditLogService = {
           browser: clientMeta.browser || "",
           location: clientMeta.location || "",
         },
+        ...(aiUsage && {
+          aiUsage: {
+            provider: aiUsage.provider || "",
+            model: aiUsage.model || "",
+            promptTokens: Number(aiUsage.promptTokens) || 0,
+            completionTokens: Number(aiUsage.completionTokens) || 0,
+            totalTokens: Number(aiUsage.totalTokens) || 0,
+          },
+        }),
       });
     } catch (err) {
       console.error("AuditLog write failed:", err.message);

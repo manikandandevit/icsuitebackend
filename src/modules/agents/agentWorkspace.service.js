@@ -6,7 +6,7 @@ import { Agent } from "./agent.model.js";
 import { AgentAction } from "./agentAction.model.js";
 import { AgentChat } from "./agentChat.model.js";
 import { AgentRun } from "./agentRun.model.js";
-import { agentService } from "./agent.service.js";
+import { agentService, trackAgentTokens } from "./agent.service.js";
 import { agentActionService } from "./agentAction.service.js";
 import { agentKnowledge } from "./agentKnowledge.service.js";
 import { executeAgentTool, getAgentToolDefinitions, buildCapabilityDirectives } from "./agentTools.service.js";
@@ -161,6 +161,10 @@ export const agentWorkspaceService = {
       `You are "${agent.name}".`,
       agent.description ? `Objective: ${agent.description}` : "",
       agent.instructions ? `Instructions: ${agent.instructions}` : "",
+      agent.purpose ? `=== AGENT PURPOSE (OPERATIONAL SCOPE) ===\n${agent.purpose}` : "",
+      agent.control
+        ? `=== AGENT CONTROLS & GUARDRAILS (STRICTLY ENFORCE) ===\n${agent.control}\nYou MUST strictly obey every control above.`
+        : "",
       `Enabled Capabilities: ${(agent.capabilities || []).join(", ") || "General analysis"}`,
       buildCapabilityDirectives(agent),
       `Active Automation Rules:\n${rulesText}`,
@@ -179,10 +183,27 @@ export const agentWorkspaceService = {
     let summary = "";
     let status = "success";
     let error = "";
+    let promptTokens = 0;
+    let completionTokens = 0;
+    let totalTokens = 0;
+    let usedProvider = "";
+    let usedModel = "";
 
     try {
       for (let i = 0; i < 4; i++) {
-        const res = await askGroqWithTools({ systemPrompt, messages: loopMessages, tools });
+        const res = await askGroqWithTools({
+          systemPrompt,
+          messages: loopMessages,
+          tools,
+          aiConfig: agent?.aiConfig,
+        });
+        if (res.usage) {
+          promptTokens += res.usage.promptTokens || 0;
+          completionTokens += res.usage.completionTokens || 0;
+          totalTokens += res.usage.totalTokens || 0;
+        }
+        if (res.provider) usedProvider = res.provider;
+        if (res.model) usedModel = res.model;
         if (!res.toolCalls.length) {
           summary = cleanRunText(res.content || "Assessment completed.");
           break;
@@ -224,12 +245,32 @@ export const agentWorkspaceService = {
       durationMs: Date.now() - startedAt,
     });
 
+    if (totalTokens > 0) {
+      await trackAgentTokens({
+        agentId,
+        provider: usedProvider,
+        model: usedModel,
+        promptTokens,
+        completionTokens,
+        totalTokens,
+      });
+    }
+
     await auditLogService.record({
       actorId: actor.id,
       module: "INTELLIGENT_HUB",
       action: "Agent Run Executed",
       target: `${agent.name} (${status})`,
       status: status === "success" ? "SUCCESS" : "FAILED",
+      ...(totalTokens > 0 && {
+        aiUsage: {
+          provider: usedProvider,
+          model: usedModel,
+          promptTokens,
+          completionTokens,
+          totalTokens,
+        },
+      }),
     });
 
     const populated = await AgentRun.findById(created._id)

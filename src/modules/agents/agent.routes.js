@@ -5,6 +5,7 @@ import { agentController } from "./agent.controller.js";
 import { agentChatController } from "./agentChat.controller.js";
 import { agentActionController } from "./agentAction.controller.js";
 import { agentWorkspaceController } from "./agentWorkspace.controller.js";
+import { agentDownloadController } from "./agentDownload.controller.js";
 import {
   createAgentSchema,
   updateAgentSchema,
@@ -14,6 +15,7 @@ import {
   createActionSchema,
   completeActionSchema,
   createAutomationRuleSchema,
+  recordDownloadSchema,
 } from "./agent.validation.js";
 
 const router = Router();
@@ -25,6 +27,11 @@ router.get("/", agentController.list);
 // Must stay above "/:id"
 router.get("/insights", agentChatController.insights);
 router.get("/users", agentController.users);
+// Files this user has downloaded (Reports page)
+router.get("/downloads", agentDownloadController.list);
+router.post("/downloads", validate(recordDownloadSchema), agentDownloadController.record);
+router.get("/downloads/:downloadId/report", agentDownloadController.getReport);
+router.delete("/downloads/:downloadId", agentDownloadController.remove);
 router.get("/:id", agentController.get);
 router.get("/:id/overview", agentWorkspaceController.overview);
 router.post("/:id/run", agentWorkspaceController.run);
