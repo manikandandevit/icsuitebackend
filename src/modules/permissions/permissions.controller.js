@@ -20,7 +20,7 @@ export const permissionsController = {
     const summary = data.modules
       .map((m) => {
         const p = data.permissions[m.key] || {};
-        const enabled = ["view", "add", "edit", "delete"].filter((a) => p[a]);
+        const enabled = m.actions.filter((a) => p[a]);
         return `${m.label}: [${enabled.length ? enabled.join(", ") : "none"}]`;
       })
       .join("; ");

@@ -66,7 +66,10 @@ export const requireRole = (...roles) => (req, res, next) => {
 };
 
 // Use after requireAuth, e.g. requirePermission("teams_permission", "add")
-export const requirePermission = (moduleKey, action) => async (req, res, next) => {
+export const requirePermission = (moduleKey, action) => requireAnyPermission([moduleKey], action);
+
+// For data that more than one page needs: one of the modules is enough
+export const requireAnyPermission = (moduleKeys, action) => async (req, res, next) => {
   if (!req.user) return next(ApiError.unauthorized("Login required"));
   if (req.user.typeofUser === "superadmin") return next();
 
@@ -79,7 +82,7 @@ export const requirePermission = (moduleKey, action) => async (req, res, next) =
       return next(ApiError.forbidden("No active role assigned"));
     }
     const perms = resolveUserPermissions(user);
-    if (!perms[moduleKey]?.[action]) {
+    if (!moduleKeys.some((key) => perms[key]?.[action])) {
       return next(ApiError.forbidden("You do not have permission for this action"));
     }
     next();

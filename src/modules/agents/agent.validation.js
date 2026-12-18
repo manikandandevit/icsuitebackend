@@ -28,6 +28,9 @@ export const createAgentSchema = z.object({
   isActive: z.boolean().optional(),
 });
 
+// The stage the person saw, so a late or double click cannot decide the next stage too
+export const decideAgentSchema = z.object({ stage: z.number().int().min(1).max(10) });
+
 export const updateAgentSchema = createAgentSchema.partial();
 
 export const renameChatSchema = z.object({

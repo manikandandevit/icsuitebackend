@@ -36,6 +36,32 @@ const agentSchema = new mongoose.Schema(
       default: [],
     },
     isActive: { type: Boolean, default: true },
+    // Nobody can open the agent until every step is approved, in order. Agents without steps need no approval.
+    // One approver can reject it, which ends the flow.
+    approval: {
+      status: { type: String, enum: ["pending", "approved", "rejected"], default: "approved" },
+      rejectedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+      // Set when rejected. MongoDB deletes the agent by itself at this time (index below).
+      deleteAt: { type: Date, default: null },
+      // Questions and answers (AgentReview). "asked" = the creator has to answer. Back to "none" at each new stage.
+      review: {
+        state: { type: String, enum: ["none", "asked", "answered"], default: "none" },
+        count: { type: Number, default: 0 },
+      },
+      steps: {
+        type: [
+          new mongoose.Schema(
+            {
+              approverId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
+              approvedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+              approvedAt: { type: Date, default: null },
+            },
+            { _id: false }
+          ),
+        ],
+        default: [],
+      },
+    },
     aiConfig: {
       provider: { type: String, enum: ["", "groq", "openrouter", "openai"], default: "" },
       apiKey: { type: String, default: "" },
@@ -53,5 +79,7 @@ const agentSchema = new mongoose.Schema(
 );
 
 agentSchema.index({ userId: 1, createdAt: -1 });
+// Only agents with a date in deleteAt are ever removed
+agentSchema.index({ "approval.deleteAt": 1 }, { expireAfterSeconds: 0 });
 
 export const Agent = mongoose.model("Agent", agentSchema);

@@ -1,21 +1,6 @@
 import { ApiError } from "../../utils/ApiError.js";
 import { Role } from "../roles/role.model.js";
-import { PERMISSION_MODULES } from "./permissions.constants.js";
-
-function formatRolePermissions(role) {
-  const result = {};
-  const raw = role.permissions;
-  for (const mod of PERMISSION_MODULES) {
-    const entry = raw instanceof Map ? raw.get(mod.key) : raw?.[mod.key];
-    result[mod.key] = {
-      view: Boolean(entry?.view),
-      add: Boolean(entry?.add),
-      edit: Boolean(entry?.edit),
-      delete: Boolean(entry?.delete),
-    };
-  }
-  return result;
-}
+import { PERMISSION_ACTIONS, PERMISSION_MODULES, resolveRolePermissions } from "./permissions.constants.js";
 
 export const permissionsService = {
   getModules() {
@@ -29,7 +14,7 @@ export const permissionsService = {
       roleId: role._id.toString(),
       roleName: role.name,
       modules: PERMISSION_MODULES,
-      permissions: formatRolePermissions(role),
+      permissions: resolveRolePermissions(role),
     };
   },
 
@@ -37,11 +22,12 @@ export const permissionsService = {
     const normalized = {};
     for (const mod of PERMISSION_MODULES) {
       const p = permissions[mod.key] || {};
-      const add = Boolean(p.add);
-      const edit = Boolean(p.edit);
-      const del = Boolean(p.delete);
-      const view = Boolean(p.view) || add || edit || del;
-      normalized[mod.key] = { view, add, edit, delete: del };
+      const entry = Object.fromEntries(
+        PERMISSION_ACTIONS.map((a) => [a, mod.actions.includes(a) && Boolean(p[a])])
+      );
+      // Any other action needs the page itself
+      entry.view = Object.values(entry).some(Boolean);
+      normalized[mod.key] = entry;
     }
 
     const updated = await Role.findByIdAndUpdate(
@@ -55,7 +41,7 @@ export const permissionsService = {
       roleId: updated._id.toString(),
       roleName: updated.name,
       modules: PERMISSION_MODULES,
-      permissions: formatRolePermissions(updated),
+      permissions: resolveRolePermissions(updated),
     };
   },
 };

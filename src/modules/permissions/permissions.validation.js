@@ -7,7 +7,11 @@ const modulePermSchema = z.object({
   view: z.boolean(),
   add: z.boolean(),
   edit: z.boolean(),
+  download: z.boolean().default(false),
   delete: z.boolean(),
+  move: z.boolean().default(false),
+  approve: z.boolean().default(false),
+  reject: z.boolean().default(false),
 });
 
 export const updatePermissionsSchema = z.object({

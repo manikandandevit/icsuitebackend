@@ -1,14 +1,17 @@
 import { Router } from "express";
-import { requireAuth } from "../../middlewares/auth.middleware.js";
+import { requireAuth, requirePermission } from "../../middlewares/auth.middleware.js";
 import { validate } from "../../middlewares/validate.middleware.js";
 import { agentController } from "./agent.controller.js";
 import { agentChatController } from "./agentChat.controller.js";
 import { agentActionController } from "./agentAction.controller.js";
 import { agentWorkspaceController } from "./agentWorkspace.controller.js";
+import { agentReviewController } from "./agentReview.controller.js";
+import { sendReviewSchema } from "./agentReview.service.js";
 import { agentDownloadController } from "./agentDownload.controller.js";
 import {
   createAgentSchema,
   updateAgentSchema,
+  decideAgentSchema,
   renameChatSchema,
   sendMessageSchema,
   resolveApprovalSchema,
@@ -27,12 +30,21 @@ router.get("/", agentController.list);
 // Must stay above "/:id"
 router.get("/insights", agentChatController.insights);
 router.get("/users", agentController.users);
+// New agents waiting for their approvers (Approval & Governance page)
+router.get("/approvals", requirePermission("approval_governance", "view"), agentController.approvals);
+router.post("/:id/approve", requirePermission("approval_governance", "view"), validate(decideAgentSchema), agentController.approve);
+router.post("/:id/reject", requirePermission("approval_governance", "reject"), validate(decideAgentSchema), agentController.reject);
+// Questions and answers while an agent waits. The service checks who may read and send.
+router.get("/:id/reviews", agentReviewController.list);
+router.post("/:id/reviews", validate(sendReviewSchema), agentReviewController.send);
+router.get("/:id/reviews/:reviewId/attachments/:attachmentId", agentReviewController.attachment);
 // Files this user has downloaded (Reports page)
-router.get("/downloads", agentDownloadController.list);
+router.get("/downloads", requirePermission("reports", "view"), agentDownloadController.list);
 router.post("/downloads", validate(recordDownloadSchema), agentDownloadController.record);
-router.get("/downloads/:downloadId/report", agentDownloadController.getReport);
-router.delete("/downloads/:downloadId", agentDownloadController.remove);
+router.get("/downloads/:downloadId/report", requirePermission("reports", "download"), agentDownloadController.getReport);
+router.delete("/downloads/:downloadId", requirePermission("reports", "delete"), agentDownloadController.remove);
 router.get("/:id", agentController.get);
+router.get("/:id/token-usage", requirePermission("settings_tokens", "view"), agentController.tokenUsage);
 router.get("/:id/overview", agentWorkspaceController.overview);
 router.post("/:id/run", agentWorkspaceController.run);
 router.get("/:id/runs", agentWorkspaceController.listRuns);

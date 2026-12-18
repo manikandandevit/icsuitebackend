@@ -9,8 +9,7 @@ import { sendPasswordResetOtpEmail } from "../../utils/mailer.js";
 import { authRepository } from "./auth.repository.js";
 import { toUserDto } from "./auth.dto.js";
 
-function issueSessionTokens(user, clientMeta) {
-  const jti = crypto.randomUUID();
+function issueSessionTokens(user, clientMeta, jti = crypto.randomUUID()) {
   const sub = user._id.toString();
 
   const accessToken = jwt.sign(
@@ -257,28 +256,19 @@ export const authService = {
       throw ApiError.unauthorized("Account is inactive or not found");
     }
 
-    if (
-      !user.refreshTokenHash ||
-      user.refreshTokenHash !== hashToken(refreshToken) ||
-      user.activeTokenJti !== payload.jti
-    ) {
+    if (!user.activeTokenJti || user.activeTokenJti !== payload.jti) {
       throw ApiError.unauthorized("Session has been revoked");
     }
 
-    await blacklistPreviousSession(user, "revoked");
-
+    // The session id stays the same until logout or a new login, so tabs that refresh
+    // at the same time, or a page change during a refresh, do not end the session.
     const {
       accessToken,
       refreshToken: newRefreshToken,
-      jti,
       accessTokenExp,
-    } = issueSessionTokens(user, clientMeta);
+    } = issueSessionTokens(user, clientMeta, payload.jti);
 
-    await authRepository.updateById(user._id, {
-      activeTokenJti: jti,
-      activeTokenExp: accessTokenExp,
-      refreshTokenHash: hashToken(newRefreshToken),
-    });
+    await authRepository.updateById(user._id, { activeTokenExp: accessTokenExp });
 
     return { accessToken, refreshToken: newRefreshToken };
   },

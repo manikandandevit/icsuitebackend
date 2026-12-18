@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { requireAuth, requirePermission } from "../../middlewares/auth.middleware.js";
+import { requireAnyPermission, requireAuth, requirePermission } from "../../middlewares/auth.middleware.js";
 import { knowledgeSourceController } from "./knowledgeSource.controller.js";
 
 const router = Router();
@@ -56,37 +56,37 @@ router.delete(
 );
 router.get(
   "/folders",
-  requirePermission("knowledge_source", "view"),
+  requireAnyPermission(["upload_document", "knowledge_source"], "view"),
   knowledgeSourceController.listFolders
 );
 router.post(
   "/folders",
-  requirePermission("knowledge_source", "add"),
+  requirePermission("upload_document", "add"),
   knowledgeSourceController.createFolder
 );
 router.delete(
   "/folders/:id",
-  requirePermission("knowledge_source", "add"),
+  requirePermission("upload_document", "delete"),
   knowledgeSourceController.deleteFolder
 );
 router.get(
   "/documents",
-  requirePermission("knowledge_source", "view"),
+  requireAnyPermission(["upload_document", "knowledge_source"], "view"),
   knowledgeSourceController.listDocuments
 );
 router.post(
   "/documents",
-  requirePermission("knowledge_source", "add"),
+  requirePermission("upload_document", "add"),
   knowledgeSourceController.uploadDocument
 );
 router.get(
   "/documents/:id/download",
-  requirePermission("knowledge_source", "view"),
+  requirePermission("upload_document", "download"),
   knowledgeSourceController.downloadDocument
 );
 router.delete(
   "/documents/:id",
-  requirePermission("knowledge_source", "add"),
+  requirePermission("upload_document", "delete"),
   knowledgeSourceController.deleteDocument
 );
 router.post(

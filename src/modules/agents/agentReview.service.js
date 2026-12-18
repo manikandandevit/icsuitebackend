@@ -1,0 +1,106 @@
+import mongoose from "mongoose";
+import { z } from "zod";
+import { ApiError } from "../../utils/ApiError.js";
+import { Agent } from "./agent.model.js";
+import { AgentReview } from "./agentReview.model.js";
+import { reviewTurn, waitingStep } from "./agent.service.js";
+
+const MAX_FILES = 3;
+const MAX_FILE_BYTES = 3 * 1024 * 1024;
+// Only file types that cannot run as a web page
+const MIME_TYPES = [
+  "application/pdf",
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "text/plain",
+  "text/csv",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+];
+
+export const sendReviewSchema = z.object({
+  text: z.string().trim().min(1, "Please write a message").max(2000, "At most 2000 characters"),
+  attachments: z
+    .array(
+      z.object({
+        name: z.string().trim().min(1).max(200),
+        mimeType: z.enum(MIME_TYPES, { error: "Only PDF, image, Word, Excel, CSV and text files" }),
+        // Base64 without the "data:" prefix
+        data: z.string().min(1).max(Math.ceil(MAX_FILE_BYTES / 3) * 4, "Each file can be up to 3 MB"),
+      })
+    )
+    .max(MAX_FILES, `At most ${MAX_FILES} files`)
+    .default([]),
+});
+
+const isOwner = (actor, agent) => agent.userId.toString() === actor.id;
+
+// The creator, the approvers of the flow and superadmins can read the messages
+async function findAgent(actor, id) {
+  const agent = mongoose.Types.ObjectId.isValid(id) ? await Agent.findById(id).lean() : null;
+  const inFlow = agent?.approval?.steps?.some((s) => s.approverId.toString() === actor.id);
+  if (!agent || !(isOwner(actor, agent) || inFlow || actor.typeofUser === "superadmin")) {
+    throw ApiError.notFound("Agent not found");
+  }
+  return agent;
+}
+
+export const agentReviewService = {
+  async list(actor, agentId) {
+    const agent = await findAgent(actor, agentId);
+    const rows = await AgentReview.find({ agentId: agent._id })
+      .select("-attachments.data")
+      .sort({ createdAt: 1 })
+      .populate("userId", "userName")
+      .lean();
+    return {
+      canSend: reviewTurn(actor, agent),
+      messages: rows.map((r) => ({
+        id: r._id.toString(),
+        type: r.type,
+        stage: r.stage,
+        userName: r.userId?.userName || "Deleted user",
+        text: r.text,
+        attachments: r.attachments.map((a) => ({ id: a._id.toString(), name: a.name, mimeType: a.mimeType, size: a.size })),
+        createdAt: r.createdAt,
+      })),
+    };
+  },
+
+  async send(actor, agentId, { text, attachments }) {
+    const agent = await findAgent(actor, agentId);
+    const type = reviewTurn(actor, agent);
+    if (!type) throw ApiError.forbidden("You cannot send a message for this agent now");
+    const review = new AgentReview({
+      agentId: agent._id,
+      userId: actor.id,
+      type,
+      stage: waitingStep(agent) + 1,
+      text,
+      attachments: attachments.map((a) => {
+        const data = Buffer.from(a.data, "base64");
+        if (!data.length) throw ApiError.badRequest(`"${a.name}" is empty`);
+        return { name: a.name, mimeType: a.mimeType, size: data.length, data };
+      }),
+    });
+    // Take the turn first, so two clicks at the same time cannot send two messages
+    const { matchedCount } = await Agent.updateOne(
+      { _id: agent._id, "approval.status": "pending", "approval.review.state": type === "answer" ? "asked" : { $nin: ["asked", "answered"] } },
+      { $set: { "approval.review.state": type === "question" ? "asked" : "answered" }, $inc: { "approval.review.count": 1 } }
+    );
+    if (!matchedCount) throw ApiError.conflict("This was already sent. Refresh the page.");
+    await review.save();
+    return { type, agentName: agent.name };
+  },
+
+  async getAttachment(actor, agentId, reviewId, attachmentId) {
+    const agent = await findAgent(actor, agentId);
+    const review = mongoose.Types.ObjectId.isValid(reviewId)
+      ? await AgentReview.findOne({ _id: reviewId, agentId: agent._id })
+      : null;
+    const file = review?.attachments.find((a) => a._id.toString() === attachmentId);
+    if (!file) throw ApiError.notFound("File not found");
+    return file;
+  },
+};

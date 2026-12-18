@@ -327,6 +327,7 @@ export const agentChatService = {
     if (totalTokens > 0) {
       await trackAgentTokens({
         agentId,
+        userId,
         provider: usedProvider,
         model: usedModel,
         promptTokens,

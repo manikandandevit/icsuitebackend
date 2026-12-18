@@ -248,6 +248,7 @@ export const agentWorkspaceService = {
     if (totalTokens > 0) {
       await trackAgentTokens({
         agentId,
+        userId: actor.id,
         provider: usedProvider,
         model: usedModel,
         promptTokens,

@@ -2,6 +2,11 @@ import mongoose from "mongoose";
 import { ApiError } from "../../utils/ApiError.js";
 import { Agent } from "./agent.model.js";
 import { AgentChat } from "./agentChat.model.js";
+import { AgentRun } from "./agentRun.model.js";
+import { AgentReview } from "./agentReview.model.js";
+import { AgentTokenUsage } from "./agentTokenUsage.model.js";
+import { approvalFlowService } from "../approval-flow/approvalFlow.service.js";
+import { AuditLog } from "../audit-logs/auditLog.model.js";
 import { User } from "../auth/auth.model.js";
 import { KnowledgeConnection } from "../knowledge-source/knowledgeSource.model.js";
 import { InternalDocument } from "../knowledge-source/internalDocument.model.js";
@@ -22,19 +27,95 @@ const visibleFilter = (actor) =>
 
 const canManage = (actor, agent) => isSuperadmin(actor) || agent.userId.toString() === actor.id;
 
-export async function trackAgentTokens({ agentId, provider = "", model = "", promptTokens = 0, completionTokens = 0, totalTokens = 0 }) {
+export async function trackAgentTokens({ agentId, userId, provider = "", model = "", promptTokens = 0, completionTokens = 0, totalTokens = 0 }) {
   if (!agentId || (!promptTokens && !completionTokens && !totalTokens)) return;
-  await Agent.findByIdAndUpdate(agentId, {
-    $inc: {
-      "tokenUsage.promptTokens": Number(promptTokens) || 0,
-      "tokenUsage.completionTokens": Number(completionTokens) || 0,
-      "tokenUsage.totalTokens": Number(totalTokens) || 0,
-    },
-    $set: {
-      "tokenUsage.lastProvider": provider || "",
-      "tokenUsage.lastModel": model || "",
-    },
-  });
+  const used = {
+    promptTokens: Number(promptTokens) || 0,
+    completionTokens: Number(completionTokens) || 0,
+    totalTokens: Number(totalTokens) || 0,
+  };
+  await Promise.all([
+    Agent.findByIdAndUpdate(agentId, {
+      $inc: {
+        "tokenUsage.promptTokens": used.promptTokens,
+        "tokenUsage.completionTokens": used.completionTokens,
+        "tokenUsage.totalTokens": used.totalTokens,
+      },
+      $set: {
+        "tokenUsage.lastProvider": provider || "",
+        "tokenUsage.lastModel": model || "",
+      },
+    }),
+    userId && AgentTokenUsage.updateOne({ agentId, userId }, { $inc: used }, { upsert: true }),
+  ]);
+}
+
+// The audit log keeps the user, tokens and time of every AI reply, with the agent's name as target
+const AI_ACTIONS = ["Agent Chat AI", "Agent Run Executed"];
+const auditTargets = (name) => [name, `${name} (success)`, `${name} (error)`];
+
+// When each agent was last used, as a Map of agent id -> date.
+// With "before", only activity older than that date counts.
+async function lastUsedTimes(agents, before = new Date()) {
+  const ids = agents.map((a) => a._id);
+  const [chats, runs, logs] = await Promise.all([
+    AgentChat.aggregate([
+      { $match: { agentId: { $in: ids } } },
+      { $project: { agentId: 1, "messages.role": 1, "messages.createdAt": 1 } },
+      { $unwind: "$messages" },
+      { $match: { "messages.role": "agent", "messages.createdAt": { $lt: before } } },
+      { $group: { _id: "$agentId", at: { $max: "$messages.createdAt" } } },
+    ]),
+    AgentRun.aggregate([
+      { $match: { agentId: { $in: ids }, createdAt: { $lt: before } } },
+      { $group: { _id: "$agentId", at: { $max: "$createdAt" } } },
+    ]),
+    AuditLog.aggregate([
+      { $match: { action: { $in: AI_ACTIONS }, target: { $in: agents.flatMap((a) => auditTargets(a.name)) }, createdAt: { $lt: before } } },
+      { $group: { _id: "$target", at: { $max: "$createdAt" } } },
+    ]),
+  ]);
+  const byId = new Map([...chats, ...runs].map((r) => [r._id.toString(), 0]));
+  for (const { _id, at } of [...chats, ...runs]) byId.set(_id.toString(), Math.max(byId.get(_id.toString()), at));
+  const byTarget = new Map(logs.map((l) => [l._id, l.at]));
+  const times = new Map();
+  for (const a of agents) {
+    // Two agents with the same name cannot be told apart in the audit log
+    const ownName = agents.filter((b) => b.name === a.name).length === 1;
+    const logTimes = ownName ? auditTargets(a.name).map((t) => byTarget.get(t) || 0) : [];
+    const latest = Math.max(byId.get(a._id.toString()) || 0, ...logTimes);
+    if (latest) times.set(a._id.toString(), new Date(latest));
+  }
+  return times;
+}
+
+// Adds the usage from before it was saved per user. The audit log is read newest first and only
+// up to the agent's own total, so the users never add up to more than the agent.
+async function addEarlierUsage(agent, rows) {
+  let left = (agent.tokenUsage?.totalTokens || 0) - [...rows.values()].reduce((s, r) => s + r.totalTokens, 0);
+  if (left <= 0 || (await Agent.countDocuments({ name: agent.name })) > 1) return;
+  const logs = await AuditLog.find({
+    action: { $in: AI_ACTIONS },
+    target: { $in: auditTargets(agent.name) },
+    "aiUsage.totalTokens": { $gt: 0 },
+    createdAt: { $gte: agent.createdAt },
+  })
+    .sort({ createdAt: -1 })
+    .select("actorId userName aiUsage createdAt")
+    .lean();
+  for (const log of logs) {
+    const key = log.actorId?.toString() || log.userName;
+    const row = rows.get(key);
+    if (row?.trackedSince && log.createdAt >= row.trackedSince) continue; // Already in the row
+    if (log.aiUsage.totalTokens > left) break;
+    left -= log.aiUsage.totalTokens;
+    const next = row || { userName: log.userName, promptTokens: 0, completionTokens: 0, totalTokens: 0, lastUsedAt: log.createdAt };
+    next.promptTokens += log.aiUsage.promptTokens;
+    next.completionTokens += log.aiUsage.completionTokens;
+    next.totalTokens += log.aiUsage.totalTokens;
+    next.firstUsedAt = log.createdAt;
+    rows.set(key, next);
+  }
 }
 
 // Keep only sources that really belong to this user (and connectors that are connected)
@@ -58,6 +139,49 @@ async function cleanAllowedUsers(ids = []) {
   if (!ids.length) return [];
   const users = await User.find({ _id: { $in: ids }, isActive: true, typeofUser: { $ne: "superadmin" } }).select("_id").lean();
   return users.map((u) => u._id);
+}
+
+// A rejected agent stays visible for this long, then it is deleted
+const REJECTED_KEEP_MS = 24 * 60 * 60 * 1000;
+
+// Index of the step that is waiting, or -1 when nothing is
+export const waitingStep = (agent) =>
+  agent.approval?.status === "pending" ? agent.approval.steps.findIndex((s) => !s.approvedAt) : -1;
+
+// Until it is approved an agent can only be viewed: no opening, editing or deleting
+function ensureApproved(agent) {
+  const status = agent.approval?.status || "approved";
+  if (status === "pending") throw ApiError.forbidden("This agent is waiting for approval");
+  if (status === "rejected") throw ApiError.forbidden("This agent was rejected");
+}
+
+// The approver of the waiting step decides. Superadmins can decide at every step.
+export const isTurnOf = (actor, approverId) => isSuperadmin(actor) || approverId.toString() === actor.id;
+
+// Each stage has one question, from its approver, and one answer, from the agent's creator.
+// Returns which of the two this person can send now, or null.
+export function reviewTurn(actor, agent) {
+  const index = waitingStep(agent);
+  if (index === -1) return null;
+  const state = agent.approval.review?.state || "none";
+  if (state === "none" && agent.approval.steps[index].approverId.toString() === actor.id) return "question";
+  return state === "asked" && agent.userId.toString() === actor.id ? "answer" : null;
+}
+
+function approvalDto(agent, users, actor) {
+  const { steps = [], status = "approved", rejectedBy, deleteAt, review } = agent.approval || {};
+  const nameOf = (id) => users.get(id.toString())?.userName || "Deleted user";
+  const waiting = waitingStep(agent);
+  return {
+    status,
+    // The stage that is waiting or was rejected, 1 for the first approver. 0 when approved.
+    stage: status === "approved" ? 0 : steps.findIndex((s) => !s.approvedAt) + 1,
+    steps: steps.map((s) => ({ name: nameOf(s.approverId), approvedAt: s.approvedAt || null })),
+    rejectedBy: rejectedBy ? nameOf(rejectedBy) : "",
+    deleteAt: deleteAt || null,
+    review: { state: review?.state || "none", count: review?.count || 0, canSend: reviewTurn(actor, agent) },
+    isMyTurn: waiting !== -1 && isTurnOf(actor, steps[waiting].approverId),
+  };
 }
 
 // Shape sent to the frontend, with names for the picked documents, APIs and users
@@ -91,6 +215,7 @@ function toDto(agent, maps, actor) {
       enabled: r.enabled !== false,
     })),
     canManage: canManage(actor, agent),
+    approval: approvalDto(agent, maps.users, actor),
     aiConfig: {
       provider: agent.aiConfig?.provider || "",
       model: agent.aiConfig?.model || "",
@@ -117,6 +242,8 @@ async function withNames(actor, agents) {
     a.userId,
     ...(a.allowedUserIds || []),
     ...(a.automationRules || []).map((r) => r.assignedTo).filter(Boolean),
+    ...(a.approval?.steps || []).map((s) => s.approverId),
+    ...(a.approval?.rejectedBy ? [a.approval.rejectedBy] : []),
   ]);
   // Sources were checked against the creator when the agent was saved, so look them up by id only
   const [folders, docs, apis, users] = await Promise.all([
@@ -134,11 +261,38 @@ async function withNames(actor, agents) {
   return agents.map((a) => toDto(a, maps, actor));
 }
 
-async function findVisible(actor, id) {
+// alsoFor: more conditions that let this person see the agent
+async function findVisible(actor, id, alsoFor = []) {
   if (!isId(id)) throw ApiError.notFound("Agent not found");
-  const agent = await Agent.findOne({ _id: id, ...visibleFilter(actor) });
+  const visible = visibleFilter(actor);
+  const filter = visible.$or ? { $or: [...visible.$or, ...alsoFor] } : visible;
+  const agent = await Agent.findOne({ _id: id, ...filter });
   if (!agent) throw ApiError.notFound("Agent not found");
   return agent;
+}
+
+const ALREADY_DECIDED = "This stage is already decided. Refresh the page.";
+
+// Checks that this stage is waiting and that it is this person's turn
+async function findTurn(actor, id, stage) {
+  const agent = isId(id) ? await Agent.findById(id).lean() : null;
+  if (!agent) throw ApiError.notFound("Agent not found");
+  const index = waitingStep(agent);
+  if (index + 1 !== stage) throw ApiError.conflict(ALREADY_DECIDED);
+  if (!isTurnOf(actor, agent.approval.steps[index].approverId)) throw ApiError.forbidden("Only the approver of this stage can decide");
+  return { index, isLast: index === agent.approval.steps.length - 1 };
+}
+
+// Saves only when the stage is still open, so two clicks at the same time cannot both count
+async function saveDecision(actor, id, index, changes) {
+  const updated = await Agent.findOneAndUpdate(
+    { _id: id, "approval.status": "pending", [`approval.steps.${index}.approvedAt`]: null },
+    { $set: changes },
+    { returnDocument: "after" }
+  ).lean();
+  if (!updated) throw ApiError.conflict(ALREADY_DECIDED);
+  const [dto] = await withNames(actor, [updated]);
+  return dto;
 }
 
 export const agentService = {
@@ -151,26 +305,112 @@ export const agentService = {
     return users.map((u) => ({ id: u._id.toString(), userName: u.userName, email: u.email, profileImage: u.profileImage || "" }));
   },
 
+  // Every chat, run, rule and task of an agent goes through this check
   async canAccess(actor, agentId) {
     if (!isId(agentId)) return false;
-    return Boolean(await Agent.exists({ _id: agentId, ...visibleFilter(actor) }));
+    const agent = await Agent.findOne({ _id: agentId, ...visibleFilter(actor) }).select("approval").lean();
+    if (agent) ensureApproved(agent);
+    return Boolean(agent);
+  },
+
+  // Agents that went through the approvers flow: all of them for superadmins,
+  // for others the ones they created or have to approve
+  async listForApproval(actor) {
+    const mine = { $or: [{ userId: actor.id }, { "approval.steps.approverId": actor.id }] };
+    const agents = await Agent.find({ "approval.steps.0": { $exists: true }, ...(isSuperadmin(actor) ? {} : mine) })
+      .sort({ createdAt: -1 })
+      .lean();
+    return withNames(actor, agents);
+  },
+
+  // Approves the waiting step. The agent moves to the next approver, or is approved after the last one.
+  async approve(actor, id, stage) {
+    const { index, isLast } = await findTurn(actor, id, stage);
+    await approvalFlowService.ensureCan(actor, isLast ? "approve" : "move");
+    const step = `approval.steps.${index}`;
+    return saveDecision(actor, id, index, {
+      [`${step}.approvedAt`]: new Date(),
+      [`${step}.approvedBy`]: actor.id,
+      "approval.review.state": "none",
+      ...(isLast && { "approval.status": "approved" }),
+    });
+  },
+
+  // Ends the flow. MongoDB deletes the agent when deleteAt is reached.
+  async reject(actor, id, stage) {
+    const { index } = await findTurn(actor, id, stage);
+    const deleteAt = new Date(Date.now() + REJECTED_KEEP_MS);
+    const agent = await saveDecision(actor, id, index, {
+      "approval.status": "rejected",
+      "approval.rejectedBy": actor.id,
+      "approval.deleteAt": deleteAt,
+    });
+    await AgentReview.updateMany({ agentId: id }, { $set: { deleteAt } });
+    return agent;
   },
 
   async list(actor) {
     const agents = await Agent.find(visibleFilter(actor)).sort({ createdAt: -1 }).lean();
-    return withNames(actor, agents);
+    const [items, times] = await Promise.all([withNames(actor, agents), lastUsedTimes(agents)]);
+    return items.map((a) => ({ ...a, tokenUsage: { ...a.tokenUsage, lastUsedAt: times.get(a.id) || null } }));
   },
 
+  // Approvers can read the agents they decide on, even when those are not shared with them
   async get(actor, id) {
-    const agent = await findVisible(actor, id);
+    const agent = await findVisible(actor, id, [{ "approval.steps.approverId": actor.id }]);
     const [dto] = await withNames(actor, [agent.toObject()]);
     return dto;
   },
 
+  // Who used how many tokens on this agent. People who cannot manage it see only their own usage.
+  async tokenUsage(actor, id) {
+    const agent = await findVisible(actor, id);
+    const tracked = await AgentTokenUsage.find({ agentId: agent._id }).lean();
+    const rows = new Map(
+      tracked.map((r) => [
+        r.userId.toString(),
+        {
+          promptTokens: r.promptTokens,
+          completionTokens: r.completionTokens,
+          totalTokens: r.totalTokens,
+          lastUsedAt: r.updatedAt,
+          trackedSince: r.createdAt,
+          firstUsedAt: r.createdAt,
+        },
+      ])
+    );
+    await addEarlierUsage(agent, rows);
+
+    const people = await User.find({ _id: { $in: [...rows.keys()].filter(isId) } }).select("userName email").lean();
+    const names = new Map(people.map((u) => [u._id.toString(), u]));
+    const manages = canManage(actor, agent);
+    const users = [...rows]
+      .filter(([id]) => manages || id === actor.id)
+      .map(([id, r]) => ({
+        id,
+        userName: names.get(id)?.userName || r.userName || "Deleted user",
+        email: names.get(id)?.email || "",
+        promptTokens: r.promptTokens,
+        completionTokens: r.completionTokens,
+        totalTokens: r.totalTokens,
+        lastUsedAt: r.lastUsedAt,
+      }))
+      .sort((a, b) => b.totalTokens - a.totalTokens);
+
+    // Time of the usage that cannot be linked to anyone
+    let earlierUsedAt = null;
+    if (manages) {
+      const firstKnown = rows.size ? new Date(Math.min(...[...rows.values()].map((r) => r.firstUsedAt))) : undefined;
+      earlierUsedAt = (await lastUsedTimes([agent], firstKnown)).get(agent._id.toString()) || null;
+    }
+    return { users, earlierUsedAt };
+  },
+
   async create(actor, body) {
-    const [sources, allowedUserIds] = await Promise.all([
+    const [sources, allowedUserIds, approval] = await Promise.all([
       cleanSources(actor.id, body),
       cleanAllowedUsers(body.allowedUserIds),
+      approvalFlowService.forNewAgent(),
     ]);
     const created = await Agent.create({
       userId: actor.id,
@@ -193,6 +433,7 @@ export const agentService = {
         : { provider: "", apiKey: "", model: "" },
       isActive: body.isActive ?? true,
       allowedUserIds,
+      approval,
       ...sources,
     });
     return this.get(actor, created._id.toString());
@@ -201,6 +442,7 @@ export const agentService = {
   async update(actor, id, body) {
     const agent = await findVisible(actor, id);
     if (!canManage(actor, agent)) throw ApiError.forbidden("Only the creator or a superadmin can change this agent");
+    ensureApproved(agent);
 
     for (const key of [
       "name",
@@ -249,8 +491,11 @@ export const agentService = {
   async remove(actor, id) {
     const agent = await findVisible(actor, id);
     if (!canManage(actor, agent)) throw ApiError.forbidden("Only the creator or a superadmin can delete this agent");
+    ensureApproved(agent);
     await Agent.deleteOne({ _id: agent._id });
     await AgentChat.deleteMany({ agentId: agent._id });
+    await AgentTokenUsage.deleteMany({ agentId: agent._id });
+    await AgentReview.deleteMany({ agentId: agent._id });
     return agent.name;
   },
 };

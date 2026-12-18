@@ -54,6 +54,7 @@ function formatDisplayLocation(rawLocation) {
 /**
  * Extracts device, IP, and location metadata from the request
  * and computes a SHA-256 fingerprint hash to bind tokens to the client.
+ * The IP is left out of the hash: it changes with Wi-Fi, mobile data or VPN and would end the session.
  */
 export function getClientMeta(req) {
   const forwarded = req.headers["x-forwarded-for"];
@@ -72,7 +73,7 @@ export function getClientMeta(req) {
 
   const hash = crypto
     .createHash("sha256")
-    .update(`${rawUa}|${rawIp}|${rawLocation}`)
+    .update(`${rawUa}|${rawLocation}`)
     .digest("hex");
 
   return {

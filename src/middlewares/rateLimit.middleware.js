@@ -20,7 +20,7 @@ export const loginRateLimiter = createLimiter(
 
 export const refreshRateLimiter = createLimiter(
   15 * 60 * 1000,
-  30,
+  300,
   "Too many token refresh attempts. Please try again later."
 );
 
