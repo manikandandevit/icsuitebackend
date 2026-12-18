@@ -150,11 +150,11 @@ export const agentWorkspaceService = {
     );
     const rulesText = enabledRules.length
       ? enabledRules
-          .map((r, i) => {
-            const who = r.assignedTo ? assigneeMap.get(r.assignedTo.toString()) || "" : "";
-            return `${i + 1}. ${r.name} — If ${r.condition} -> ${r.action}${who ? ` (Assign To: ${who})` : ""}`;
-          })
-          .join("\n")
+        .map((r, i) => {
+          const who = r.assignedTo ? assigneeMap.get(r.assignedTo.toString()) || "" : "";
+          return `${i + 1}. ${r.name} — If ${r.condition} -> ${r.action}${who ? ` (Assign To: ${who})` : ""}`;
+        })
+        .join("\n")
       : "None configured.";
 
     const systemPrompt = [
