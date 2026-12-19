@@ -1,6 +1,7 @@
 import mongoose from "mongoose";
 import { ApiError } from "../../utils/ApiError.js";
 import { askGroqWithTools } from "../../utils/groq.js";
+import { dateText } from "../../utils/schedule.js";
 import { AgentChat } from "./agentChat.model.js";
 import { agentService, trackAgentTokens } from "./agent.service.js";
 import { auditLogService } from "../audit-logs/auditLog.service.js";
@@ -11,6 +12,7 @@ import {
   getAgentToolDefinitions,
   buildCapabilityDirectives,
   documentToToolArgs,
+  rulesText,
 } from "./agentTools.service.js";
 
 // Same names the Knowledge Source page uses
@@ -28,6 +30,8 @@ const CONNECTOR_LABELS = {
 };
 
 const isId = (id) => mongoose.Types.ObjectId.isValid(id);
+
+const approvalText = (approval) => `Approval needed before executing: ${approval.summary}. Please click Approve or Reject below.`;
 
 const listText = (items) =>
   items.length <= 1 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
@@ -141,7 +145,7 @@ export const agentChatService = {
     const tools = getAgentToolDefinitions(agent);
     const capabilityDirectives = buildCapabilityDirectives(agent);
     const steps = [];
-    let pendingApproval = null;
+    const approvals = [];
     const documents = [];
 
     const isGreeting = /^(hi+|hello+|hey+|good\s*(morning|afternoon|evening)|thanks?|thank\s*you|ok(ay)?)[!.,\s]*$/i.test(
@@ -192,6 +196,8 @@ export const agentChatService = {
         ? `=== AGENT CONTROLS & GUARDRAILS (STRICTLY ENFORCE) ===\n${agent.control}\nYou MUST strictly obey every control above. Never violate these restrictions or issue prohibited conclusions.`
         : "",
       capabilityDirectives,
+      rulesText(agent),
+      `Today is ${dateText(agent?.schedule?.timeZone)}.`,
       formatRules,
       contextText
         ? `Knowledge Sources attached to this agent:\n\n=== KNOWLEDGE SOURCES ===\n${contextText}`
@@ -252,7 +258,7 @@ export const agentChatService = {
 
         if (!res.toolCalls.length) {
           replyText = cleanAgentReply(res.content);
-          if (replyText || documents.length || pendingApproval || askedAgain) break;
+          if (replyText || documents.length || approvals.length || askedAgain) break;
           // The model sometimes stops after searching without giving any result: ask for it once more
           console.warn(`[agent chat] empty AI reply (model: ${res.model}, finish: ${res.finishReason})`);
           askedAgain = true;
@@ -290,8 +296,8 @@ export const agentChatService = {
             if (sameTitle >= 0) documents[sameTitle] = result.report;
             else documents.push(result.report);
           } else if (tc.function?.name === DOCUMENT_TOOL) documentFailed = true;
-          if (result.pendingApproval && !pendingApproval) {
-            pendingApproval = result.pendingApproval;
+          if (result.pendingApproval && !approvals.some((a) => a.summary === result.pendingApproval.summary)) {
+            approvals.push(result.pendingApproval);
           }
 
           loopMessages.push({
@@ -303,8 +309,8 @@ export const agentChatService = {
       }
 
       if (!replyText) {
-        replyText = pendingApproval
-          ? `Approval needed before executing: ${pendingApproval.summary}. Please click Approve or Reject below.`
+        replyText = approvals.length
+          ? approvalText(approvals[0])
           : documentFailed
             ? "I couldn't complete this document. Please try again, or ask for a shorter version."
             : "The AI did not return a result. Please try again.";
@@ -318,9 +324,11 @@ export const agentChatService = {
     if (documents.length) replyText = "";
 
     chat.messages.push({ role: "user", text });
-    chat.messages.push({ role: "agent", text: replyText, steps, pendingApproval, report: documents[0] || null });
+    chat.messages.push({ role: "agent", text: replyText, steps, pendingApproval: approvals[0] || null, report: documents[0] || null });
     // Each further document gets its own card
     for (const report of documents.slice(1)) chat.messages.push({ role: "agent", text: "", report });
+    // Each further approval needs its own Approve and Reject buttons
+    for (const approval of approvals.slice(1)) chat.messages.push({ role: "agent", text: approvalText(approval), pendingApproval: approval });
     if (!hadUserMessage && chat.title === "New chat") chat.title = text.slice(0, 60);
     await chat.save();
 

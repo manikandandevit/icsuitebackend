@@ -6,6 +6,7 @@ import { ApiError } from "../../utils/ApiError.js";
 import { Agent } from "./agent.model.js";
 import { AgentAction } from "./agentAction.model.js";
 import { agentService } from "./agent.service.js";
+import { agentReviewService } from "./agentReview.service.js";
 import { User } from "../auth/auth.model.js";
 
 const UPLOAD_DIR = path.resolve(process.cwd(), "uploads", "agent-actions");
@@ -55,10 +56,15 @@ function toDto(action) {
       size: a.size,
     })),
     completedAt: action.completedAt,
+    dueAt: action.dueAt || null,
     createdAt: action.createdAt,
     updatedAt: action.updatedAt,
   };
 }
+
+// A day before the due date, or halfway when there is less time than that
+const reminderTime = (from, dueAt) =>
+  new Date(Math.max(dueAt.getTime() - 24 * 60 * 60 * 1000, (from.getTime() + dueAt.getTime()) / 2));
 
 async function ensureAccessibleAgent(actor, agentId) {
   if (!isId(agentId)) throw ApiError.notFound("Agent not found");
@@ -104,8 +110,48 @@ export const agentActionService = {
     return rows.map(toDto);
   },
 
+  /** Actions page: assigned work (the same as in list()) and approver reviews, of every agent the actor can see */
+  async listAll(actor) {
+    const agents = await agentService.listNames(actor);
+    const names = new Map(agents.map((a) => [a.id, a.name]));
+    const rows = await AgentAction.find({
+      agentId: { $in: agents.map((a) => a.id) },
+      ...(isSuperadmin(actor) ? {} : { $or: [{ assignedBy: actor.id }, { assignedTo: actor.id }] }),
+    })
+      .sort({ createdAt: -1 })
+      .populate("assignedBy", "userName email profileImage")
+      .populate("assignedTo", "userName email profileImage")
+      .lean();
+
+    const work = rows.map((row) => ({ ...toDto(row), kind: "work", agentName: names.get(row.agentId.toString()) }));
+
+    const reviews = (await agentReviewService.listAsActions(actor)).map((r) => {
+      const agentId = r.agent._id.toString();
+      // An approver can see agents here that are not shared with them
+      names.set(agentId, r.agent.name);
+      return {
+        id: `${agentId}-${r.stage}`,
+        kind: "review",
+        agentId,
+        agentName: r.agent.name,
+        title: `Approver review, stage ${r.stage} of ${r.stages}`,
+        assignedBy: toUserSummary(r.agent.userId),
+        assignedTo: toUserSummary(r.approver),
+        status: r.decision ? "completed" : "pending",
+        createdAt: r.startedAt,
+        completedAt: r.decidedAt,
+        review: { decision: r.decision, decidedBy: r.decidedBy?.userName || "", isWaiting: r.isWaiting, question: r.question, answer: r.answer },
+      };
+    });
+
+    return {
+      agents: [...names].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name)),
+      actions: [...work, ...reviews].sort((a, b) => b.createdAt - a.createdAt),
+    };
+  },
+
   /** Assign a new work item to another user who has access to this agent */
-  async create(actor, agentId, { title, description = "", assignedTo, chatId = null }) {
+  async create(actor, agentId, { title, description = "", assignedTo, chatId = null, dueAt = null, ruleId = null }) {
     const agent = await ensureAccessibleAgent(actor, agentId);
     if (!isId(assignedTo)) throw ApiError.badRequest("Valid assignee is required");
 
@@ -124,6 +170,9 @@ export const agentActionService = {
       assignedBy: actor.id,
       assignedTo,
       status: "pending",
+      dueAt,
+      remindAt: dueAt && reminderTime(new Date(), dueAt),
+      ruleId,
     });
 
     const populated = await AgentAction.findById(created._id)

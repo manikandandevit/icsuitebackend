@@ -1,6 +1,20 @@
 import { z } from "zod";
+import { isTimeZone } from "../../utils/schedule.js";
 
 const objectId = z.string().regex(/^[a-f\d]{24}$/i, "Invalid id");
+
+const customCapabilities = z
+  .array(
+    z.object({
+      key: z.string().regex(/^custom_[a-z0-9]{1,40}$/, "Invalid capability key"),
+      name: z.string().trim().min(2, "Capability name must be at least 2 characters").max(60, "Capability name must be at most 60 characters"),
+      rule: z.string().trim().min(1, "Capability rule is required").max(2000, "Capability rule must be at most 2000 characters"),
+      description: z.string().trim().max(200, "Capability description must be at most 200 characters").optional().default(""),
+    })
+  )
+  .max(20, "An agent can have at most 20 custom capabilities")
+  .refine((list) => new Set(list.map((c) => c.key)).size === list.length, "Two capabilities have the same key")
+  .refine((list) => new Set(list.map((c) => c.name.toLowerCase())).size === list.length, "Two capabilities have the same name");
 
 export const createAgentSchema = z.object({
   name: z.string().trim().min(2, "Agent name must be at least 2 characters").max(80, "Agent name must be at most 80 characters"),
@@ -16,8 +30,17 @@ export const createAgentSchema = z.object({
   customApiIds: z.array(objectId).max(100).optional().default([]),
   allowedUserIds: z.array(objectId).max(500).optional().default([]),
   capabilities: z.array(z.string().trim().min(1)).max(30).optional().default([]),
+  customCapabilities: customCapabilities.optional().default([]),
   executionMode: z.enum(["on_demand", "autonomous", "hybrid"]).optional().default("hybrid"),
   requireHumanApproval: z.boolean().optional().default(true),
+  schedule: z
+    .object({
+      every: z.enum(["off", "hourly", "daily", "weekly"]),
+      time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Time must be like 09:00"),
+      weekday: z.number().int().min(0).max(6),
+      timeZone: z.string().max(60).refine(isTimeZone, "Unknown time zone"),
+    })
+    .optional(),
   aiConfig: z
     .object({
       provider: z.enum(["", "groq", "openrouter", "openai"]).optional().default(""),
@@ -31,7 +54,15 @@ export const createAgentSchema = z.object({
 // The stage the person saw, so a late or double click cannot decide the next stage too
 export const decideAgentSchema = z.object({ stage: z.number().int().min(1).max(10) });
 
-export const updateAgentSchema = createAgentSchema.partial();
+// Only the fields that were sent. Without this the defaults above would empty every field that was left out.
+export const updateAgentSchema = z.looseObject({}).transform((body, ctx) => {
+  const result = createAgentSchema.partial().safeParse(body);
+  if (!result.success) {
+    ctx.issues.push(...result.error.issues);
+    return z.NEVER;
+  }
+  return Object.fromEntries(Object.entries(result.data).filter(([key]) => key in body));
+});
 
 export const renameChatSchema = z.object({
   title: z.string().trim().min(1, "Title is required").max(80, "Title must be at most 80 characters"),
@@ -71,6 +102,12 @@ export const createActionSchema = z.object({
   description: z.string().trim().max(4000, "Description must be at most 4000 characters").optional().default(""),
   assignedTo: objectId,
   chatId: objectId.nullable().optional().default(null),
+  dueAt: z.coerce
+    .date()
+    .refine((d) => d > new Date(), "The due date must be in the future")
+    .nullable()
+    .optional()
+    .default(null),
 });
 
 export const completeActionSchema = z.object({

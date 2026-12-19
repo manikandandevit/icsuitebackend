@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { ApiError } from "../../utils/ApiError.js";
-import { Branding, PALETTE_IDS } from "./branding.model.js";
+import { Branding, COLOR_KEYS, HEX_COLOR, PALETTE_IDS } from "./branding.model.js";
 
 const MAX_IMAGE_BYTES = 1024 * 1024;
 
@@ -14,8 +14,11 @@ const IMAGE_TYPES = {
 // Left out = no change, null = back to the default image
 const image = z.string().max(2 * 1024 * 1024, "Logo must be 1 MB or smaller").nullable().optional();
 
+const color = z.string().regex(HEX_COLOR, "Color must be a hex code like #0047FF").nullable().default(null);
+
 export const updateBrandingSchema = z.object({
   palette: z.enum(PALETTE_IDS).optional(),
+  colors: z.object(Object.fromEntries(COLOR_KEYS.map((key) => [key, color]))).optional(),
   logo: image,
   icon: image,
 });
@@ -33,6 +36,7 @@ const imagePath = (kind, img) =>
 
 const toDto = (doc) => ({
   palette: doc?.palette || "default",
+  colors: Object.fromEntries(COLOR_KEYS.map((key) => [key, doc?.colors?.[key] ?? null])),
   logo: imagePath("logo", doc?.logo),
   icon: imagePath("icon", doc?.icon),
 });
@@ -48,9 +52,10 @@ export const brandingService = {
     return doc[kind];
   },
 
-  async update(actorId, { palette, logo, icon }) {
+  async update(actorId, { palette, colors, logo, icon }) {
     const changes = { updatedBy: actorId };
     if (palette) changes.palette = palette;
+    if (colors) changes.colors = colors;
     if (logo !== undefined) changes.logo = logo && parseImage(logo);
     if (icon !== undefined) changes.icon = icon && parseImage(icon);
     const doc = await Branding.findOneAndUpdate(

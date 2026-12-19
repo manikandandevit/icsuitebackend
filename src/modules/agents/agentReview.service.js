@@ -3,7 +3,7 @@ import { z } from "zod";
 import { ApiError } from "../../utils/ApiError.js";
 import { Agent } from "./agent.model.js";
 import { AgentReview } from "./agentReview.model.js";
-import { reviewTurn, waitingStep } from "./agent.service.js";
+import { REJECTED_KEEP_MS, reviewTurn, waitingStep } from "./agent.service.js";
 
 const MAX_FILES = 3;
 const MAX_FILE_BYTES = 3 * 1024 * 1024;
@@ -66,6 +66,52 @@ export const agentReviewService = {
         createdAt: r.createdAt,
       })),
     };
+  },
+
+  /** Every approver's review of every agent the actor may see, as rows for the Actions page */
+  async listAsActions(actor) {
+    const mine = { $or: [{ userId: actor.id }, { "approval.steps.approverId": actor.id }] };
+    const user = "userName email profileImage";
+    const agents = await Agent.find({ "approval.steps.0": { $exists: true }, ...(actor.typeofUser === "superadmin" ? {} : mine) })
+      .select("name userId approval createdAt")
+      .populate("userId", user)
+      .populate("approval.steps.approverId", user)
+      .populate("approval.steps.approvedBy", user)
+      .populate("approval.rejectedBy", user)
+      .lean();
+    const messages = await AgentReview.find({ agentId: { $in: agents.map((a) => a._id) } })
+      .select("-attachments.data")
+      .sort({ createdAt: 1 })
+      .lean();
+
+    return agents.flatMap((agent) => {
+      const { steps, status, rejectedBy, deleteAt } = agent.approval;
+      const stopped = status === "rejected" ? steps.findIndex((s) => !s.approvedAt) : -1;
+      // Nobody after a rejection gets a turn any more
+      return (stopped < 0 ? steps : steps.slice(0, stopped + 1)).map((step, i) => {
+        const rejected = i === stopped;
+        const message = (type) => {
+          const m = messages.find((r) => r.type === type && r.stage === i + 1 && r.agentId.equals(agent._id));
+          return m
+            ? { id: m._id.toString(), text: m.text, attachments: m.attachments.map((f) => ({ id: f._id.toString(), name: f.name, mimeType: f.mimeType, size: f.size })) }
+            : null;
+        };
+        return {
+          agent,
+          stage: i + 1,
+          stages: steps.length,
+          approver: step.approverId,
+          decision: rejected ? "rejected" : step.approvedAt ? "approved" : null,
+          decidedBy: rejected ? rejectedBy : step.approvedBy,
+          decidedAt: rejected ? new Date(deleteAt - REJECTED_KEEP_MS) : step.approvedAt,
+          // An approver's turn starts when the one before has approved
+          startedAt: steps[i - 1]?.approvedAt || agent.createdAt,
+          isWaiting: status === "pending" && !step.approvedAt && steps.slice(0, i).every((s) => s.approvedAt),
+          question: message("question"),
+          answer: message("answer"),
+        };
+      });
+    });
   },
 
   async send(actor, agentId, { text, attachments }) {

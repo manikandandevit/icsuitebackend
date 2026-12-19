@@ -13,6 +13,10 @@ export const agentActionController = {
     sendSuccess(res, actions);
   },
 
+  async listAll(req, res) {
+    sendSuccess(res, await agentActionService.listAll(req.user));
+  },
+
   async create(req, res) {
     const { action, agentName, assigneeName } = await agentActionService.create(
       req.user,

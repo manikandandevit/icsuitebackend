@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { DEFAULT_TIME_ZONE } from "../../utils/schedule.js";
 
 const agentSchema = new mongoose.Schema(
   {
@@ -17,9 +18,34 @@ const agentSchema = new mongoose.Schema(
     customApiIds: { type: [mongoose.Schema.Types.ObjectId], ref: "CustomApiConnection", default: [] },
     // Users who can see and use this agent. Superadmins and the creator always can.
     allowedUserIds: { type: [mongoose.Schema.Types.ObjectId], ref: "User", default: [] },
+    // Ids of the ticked capabilities: built-in ones and keys of customCapabilities
     capabilities: { type: [String], default: [] },
+    // Capabilities written for this agent. They only work while their key is in capabilities.
+    customCapabilities: {
+      type: [
+        new mongoose.Schema(
+          {
+            key: { type: String, required: true },
+            name: { type: String, required: true, trim: true },
+            rule: { type: String, required: true, trim: true },
+            description: { type: String, trim: true, default: "" },
+          },
+          { _id: false }
+        ),
+      ],
+      default: [],
+    },
     executionMode: { type: String, enum: ["on_demand", "autonomous", "hybrid"], default: "hybrid" },
     requireHumanApproval: { type: Boolean, default: true },
+    // Automatic runs (agentScheduler.service.js). nextRunAt is null when the agent only runs by hand.
+    schedule: {
+      every: { type: String, enum: ["off", "hourly", "daily", "weekly"], default: "off" },
+      time: { type: String, default: "09:00" },
+      weekday: { type: Number, min: 0, max: 6, default: 1 },
+      timeZone: { type: String, default: DEFAULT_TIME_ZONE },
+      nextRunAt: { type: Date, default: null },
+      lastRunAt: { type: Date, default: null },
+    },
     automationRules: {
       type: [
         new mongoose.Schema(
@@ -79,6 +105,7 @@ const agentSchema = new mongoose.Schema(
 );
 
 agentSchema.index({ userId: 1, createdAt: -1 });
+agentSchema.index({ "schedule.nextRunAt": 1 });
 // Only agents with a date in deleteAt are ever removed
 agentSchema.index({ "approval.deleteAt": 1 }, { expireAfterSeconds: 0 });
 

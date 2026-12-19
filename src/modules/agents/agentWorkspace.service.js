@@ -9,7 +9,20 @@ import { AgentRun } from "./agentRun.model.js";
 import { agentService, trackAgentTokens } from "./agent.service.js";
 import { agentActionService } from "./agentAction.service.js";
 import { agentKnowledge } from "./agentKnowledge.service.js";
-import { executeAgentTool, getAgentToolDefinitions, buildCapabilityDirectives } from "./agentTools.service.js";
+import {
+  DOCUMENT_TOOL,
+  activeCustomCapabilities,
+  buildCapabilityDirectives,
+  enabledRules,
+  executeAgentTool,
+  getAgentToolDefinitions,
+  rulesText,
+} from "./agentTools.service.js";
+import { env } from "../../config/env.js";
+import { dateText } from "../../utils/schedule.js";
+
+// One round = one AI call
+const MAX_RUN_ROUNDS = 8;
 
 const isId = (id) => mongoose.Types.ObjectId.isValid(id);
 const isSuperadmin = (actor) => actor?.typeofUser === "superadmin";
@@ -37,6 +50,8 @@ function toRunDto(run) {
       : null,
     mode: run.mode || "manual",
     status: run.status,
+    trigger: run.trigger || "manual",
+    approvals: (run.approvals || []).map((a) => ({ id: a._id.toString(), summary: a.summary, status: a.status })),
     summary: run.summary || "",
     steps: run.steps || [],
     error: run.error || "",
@@ -96,6 +111,8 @@ export const agentWorkspaceService = {
 
     return {
       agent,
+      // Alerts and reminders cannot go out without it
+      emailReady: Boolean(env.smtp.user && env.smtp.pass),
       stats: {
         sourcesCount,
         totalRuns,
@@ -125,7 +142,8 @@ export const agentWorkspaceService = {
     return runs.map(toRunDto);
   },
 
-  async runAgent(actor, agentId) {
+  // trigger: "manual" from the Run Agent button, "schedule" from agentScheduler.service.js
+  async runAgent(actor, agentId, trigger = "manual") {
     await ensureAccessible(actor, agentId);
     const startedAt = Date.now();
     const { agent, contextText } = await agentKnowledge.buildContext(
@@ -134,7 +152,8 @@ export const agentWorkspaceService = {
     );
     if (!agent) throw ApiError.notFound("Agent not found");
 
-    const tools = getAgentToolDefinitions(agent);
+    // A run ends with a short summary, documents are made in the chat
+    const tools = getAgentToolDefinitions(agent).filter((t) => t.function.name !== DOCUMENT_TOOL);
     const steps = [];
     if (contextText) {
       steps.push({
@@ -144,18 +163,10 @@ export const agentWorkspaceService = {
       });
     }
 
-    const enabledRules = (agent.automationRules || []).filter((r) => r.enabled !== false);
-    const assigneeMap = new Map(
-      (await agentActionService.listAssignees(actor, agentId)).map((u) => [u.id, u.userName || u.email])
-    );
-    const rulesText = enabledRules.length
-      ? enabledRules
-        .map((r, i) => {
-          const who = r.assignedTo ? assigneeMap.get(r.assignedTo.toString()) || "" : "";
-          return `${i + 1}. ${r.name} — If ${r.condition} -> ${r.action}${who ? ` (Assign To: ${who})` : ""}`;
-        })
-        .join("\n")
-      : "None configured.";
+    const rules = tools.some((t) => t.function.name === "record_rule_check") ? enabledRules(agent) : [];
+    const checkedRules = new Set();
+    const customNames = activeCustomCapabilities(agent).map((c) => c.name);
+    const approvals = [];
 
     const systemPrompt = [
       `You are "${agent.name}".`,
@@ -165,9 +176,9 @@ export const agentWorkspaceService = {
       agent.control
         ? `=== AGENT CONTROLS & GUARDRAILS (STRICTLY ENFORCE) ===\n${agent.control}\nYou MUST strictly obey every control above.`
         : "",
-      `Enabled Capabilities: ${(agent.capabilities || []).join(", ") || "General analysis"}`,
       buildCapabilityDirectives(agent),
-      `Active Automation Rules:\n${rulesText}`,
+      rulesText(agent),
+      `Today is ${dateText(agent.schedule?.timeZone)}.`,
       "Formatting & length rules (strict): Keep it short and crisp (max 4 to 6 brief points, 1 short sentence per point). Plain text only, no Markdown tables, no ** or ##, no HTML tags.",
       contextText
         ? `=== LIVE KNOWLEDGE SOURCES ===\n${contextText}`
@@ -176,8 +187,13 @@ export const agentWorkspaceService = {
       .filter(Boolean)
       .join("\n\n");
 
-    const userPrompt =
-      "Run a complete current assessment across all connected knowledge sources and active automation rules. Provide key findings, risks identified, and clear recommended next actions point by point.";
+    const userPrompt = [
+      "Run a complete current assessment across all connected knowledge sources. Provide key findings, risks identified, and clear recommended next actions point by point.",
+      rules.length ? "Check every automation rule with record_rule_check." : "",
+      customNames.length ? `Also apply these custom capabilities where they fit: ${customNames.join(", ")}.` : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
 
     const loopMessages = [{ role: "user", content: userPrompt }];
     let summary = "";
@@ -188,9 +204,10 @@ export const agentWorkspaceService = {
     let totalTokens = 0;
     let usedProvider = "";
     let usedModel = "";
+    let askedAgain = false;
 
     try {
-      for (let i = 0; i < 4; i++) {
+      for (let i = 0; i < MAX_RUN_ROUNDS; i++) {
         const res = await askGroqWithTools({
           systemPrompt,
           messages: loopMessages,
@@ -204,7 +221,15 @@ export const agentWorkspaceService = {
         }
         if (res.provider) usedProvider = res.provider;
         if (res.model) usedModel = res.model;
+        // Without an answer from a provider (no API key) nothing was checked
+        if (!res.rawMessage) throw new Error(res.content);
         if (!res.toolCalls.length) {
+          const missed = rules.map((_, n) => n + 1).filter((n) => !checkedRules.has(n));
+          if (missed.length && !askedAgain) {
+            askedAgain = true;
+            loopMessages.push(res.rawMessage, { role: "user", content: `You have not checked rule ${missed.join(", ")} yet. Call record_rule_check for each, then give the summary.` });
+            continue;
+          }
           summary = cleanRunText(res.content || "Assessment completed.");
           break;
         }
@@ -215,6 +240,8 @@ export const agentWorkspaceService = {
             parsedArgs = tc.function?.arguments ? JSON.parse(tc.function.arguments) : {};
           } catch {
             parsedArgs = {};
+            // Cut-off JSON must not be sent back: providers reject the whole conversation for it
+            tc.function.arguments = "{}";
           }
           const result = await executeAgentTool({
             actor,
@@ -224,10 +251,15 @@ export const agentWorkspaceService = {
             args: parsedArgs,
           });
           if (result.step) steps.push(result.step);
+          if (result.checkedRule) checkedRules.add(result.checkedRule);
+          if (result.pendingApproval && !approvals.some((a) => a.summary === result.pendingApproval.summary)) approvals.push(result.pendingApproval);
           loopMessages.push({ role: "tool", tool_call_id: tc.id, content: result.output });
         }
       }
       if (!summary) summary = "Assessment completed.";
+      for (const [n, rule] of rules.entries()) {
+        if (!checkedRules.has(n + 1)) steps.push({ icon: "⚠️", label: `Rule: ${rule.name}`, detail: "Not checked in this run" });
+      }
     } catch (err) {
       status = "error";
       error = err.message || "Agent run failed";
@@ -241,6 +273,8 @@ export const agentWorkspaceService = {
       status,
       summary,
       steps,
+      approvals,
+      trigger,
       error,
       durationMs: Date.now() - startedAt,
     });
@@ -278,6 +312,32 @@ export const agentWorkspaceService = {
       .populate("triggeredBy", "userName email")
       .lean();
     return toRunDto(populated);
+  },
+
+  // Approves or rejects something the agent wanted to do in a run
+  async resolveRunApproval(actor, agentId, runId, approvalId, decision) {
+    await ensureManageable(actor, agentId);
+    if (!isId(runId) || !isId(approvalId)) throw ApiError.notFound("Approval not found");
+    const setStatus = (from, to, resolvedBy) =>
+      AgentRun.findOneAndUpdate(
+        { _id: runId, agentId, approvals: { $elemMatch: { _id: approvalId, status: from } } },
+        { $set: { "approvals.$.status": to, "approvals.$.resolvedBy": resolvedBy } },
+        { returnDocument: "after" }
+      );
+    // Saved before it is done, so two clicks at the same time cannot do it twice
+    const status = decision === "approve" ? "approved" : "rejected";
+    const run = await setStatus("pending", status, actor.id);
+    if (!run) throw ApiError.conflict("This was already decided. Refresh the page.");
+    if (decision === "approve") {
+      const { toolName, args } = run.approvals.id(approvalId);
+      try {
+        await executeAgentTool({ actor, agent: await Agent.findById(agentId).lean(), chatId: null, toolName, args, skipApproval: true });
+      } catch (err) {
+        await setStatus("approved", "pending", null);
+        throw err;
+      }
+    }
+    return toRunDto(await AgentRun.findById(runId).populate("triggeredBy", "userName email").lean());
   },
 
   async addAutomationRule(actor, agentId, { name, condition, action, assignedTo = null }) {

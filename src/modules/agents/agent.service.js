@@ -1,5 +1,6 @@
 import mongoose from "mongoose";
 import { ApiError } from "../../utils/ApiError.js";
+import { DEFAULT_TIME_ZONE, nextRun } from "../../utils/schedule.js";
 import { Agent } from "./agent.model.js";
 import { AgentChat } from "./agentChat.model.js";
 import { AgentRun } from "./agentRun.model.js";
@@ -134,6 +135,14 @@ async function cleanSources(userId, { connectors = [], folderIds = [], documentI
   };
 }
 
+// Without the keys of custom capabilities that were deleted
+const tickedCapabilities = (capabilities = [], custom = []) =>
+  capabilities.filter((id) => !id.startsWith("custom_") || custom.some((c) => c.key === id));
+
+// "On demand" agents never run by themselves, whatever the schedule says
+const withNextRun = (schedule, executionMode) =>
+  schedule && { ...schedule, nextRunAt: executionMode === "on_demand" ? null : nextRun(schedule) };
+
 // Keep only real, active, non-superadmin users (superadmins always have access anyway)
 async function cleanAllowedUsers(ids = []) {
   if (!ids.length) return [];
@@ -142,7 +151,7 @@ async function cleanAllowedUsers(ids = []) {
 }
 
 // A rejected agent stays visible for this long, then it is deleted
-const REJECTED_KEEP_MS = 24 * 60 * 60 * 1000;
+export const REJECTED_KEEP_MS = 24 * 60 * 60 * 1000;
 
 // Index of the step that is waiting, or -1 when nothing is
 export const waitingStep = (agent) =>
@@ -204,8 +213,17 @@ function toDto(agent, maps, actor) {
     customApis: agent.customApiIds.map((id) => maps.apis.get(id.toString())).filter(Boolean),
     allowedUsers: (agent.allowedUserIds || []).map((id) => maps.users.get(id.toString())).filter(Boolean),
     capabilities: agent.capabilities || [],
+    customCapabilities: (agent.customCapabilities || []).map(({ key, name, rule, description }) => ({ key, name, rule, description })),
     executionMode: agent.executionMode || "hybrid",
     requireHumanApproval: agent.requireHumanApproval ?? true,
+    schedule: {
+      every: agent.schedule?.every || "off",
+      time: agent.schedule?.time || "09:00",
+      weekday: agent.schedule?.weekday ?? 1,
+      timeZone: agent.schedule?.timeZone || DEFAULT_TIME_ZONE,
+      nextRunAt: agent.schedule?.nextRunAt || null,
+      lastRunAt: agent.schedule?.lastRunAt || null,
+    },
     automationRules: (agent.automationRules || []).map((r) => ({
       id: r._id.toString(),
       name: r.name,
@@ -303,6 +321,12 @@ export const agentService = {
       .select("userName email profileImage")
       .lean();
     return users.map((u) => ({ id: u._id.toString(), userName: u.userName, email: u.email, profileImage: u.profileImage || "" }));
+  },
+
+  // Id and name of every agent this person can see
+  async listNames(actor) {
+    const agents = await Agent.find(visibleFilter(actor)).sort({ name: 1 }).select("name").lean();
+    return agents.map((a) => ({ id: a._id.toString(), name: a.name }));
   },
 
   // Every chat, run, rule and task of an agent goes through this check
@@ -420,9 +444,11 @@ export const agentService = {
       instructions: body.instructions,
       purpose: body.purpose || "",
       control: body.control || "",
-      capabilities: body.capabilities || [],
+      capabilities: tickedCapabilities(body.capabilities, body.customCapabilities),
+      customCapabilities: body.customCapabilities || [],
       executionMode: body.executionMode || "hybrid",
       requireHumanApproval: body.requireHumanApproval ?? true,
+      schedule: withNextRun(body.schedule, body.executionMode),
       driveFileIds: Array.isArray(body.driveFileIds) ? body.driveFileIds : [],
       aiConfig: body.aiConfig?.provider
         ? {
@@ -453,11 +479,16 @@ export const agentService = {
       "control",
       "driveFileIds",
       "capabilities",
+      "customCapabilities",
       "executionMode",
       "requireHumanApproval",
       "isActive",
     ]) {
       if (body[key] !== undefined) agent[key] = body[key];
+    }
+    if (body.capabilities || body.customCapabilities) agent.capabilities = tickedCapabilities(agent.capabilities, agent.customCapabilities);
+    if (body.schedule || body.executionMode) {
+      agent.schedule = { ...agent.toObject().schedule, ...withNextRun(body.schedule || agent.toObject().schedule, agent.executionMode) };
     }
     if (body.aiConfig !== undefined) {
       const nextProvider = body.aiConfig?.provider || "";

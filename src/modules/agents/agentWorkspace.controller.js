@@ -15,6 +15,12 @@ export const agentWorkspaceController = {
     sendSuccess(res, run, "Agent run completed", 201);
   },
 
+  async resolveApproval(req, res) {
+    const { id, runId, approvalId } = req.params;
+    const run = await agentWorkspaceService.resolveRunApproval(req.user, id, runId, approvalId, req.body.decision);
+    sendSuccess(res, run, req.body.decision === "approve" ? "Approved and done" : "Rejected");
+  },
+
   async addRule(req, res) {
     const agent = await agentWorkspaceService.addAutomationRule(req.user, req.params.id, req.body);
     sendSuccess(res, agent, "Automation rule added", 201);

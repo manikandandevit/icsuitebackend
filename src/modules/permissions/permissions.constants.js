@@ -7,6 +7,7 @@ export const PERMISSION_MODULES = [
   { key: "knowledge_source", label: "Knowledge Source", actions: ["view", "add"] },
   { key: "upload_document", label: "Upload Document", actions: ["view", "add", "download", "delete"] },
   { key: "reports", label: "Reports", actions: ["view", "download", "delete"] },
+  { key: "actions", label: "Actions", actions: ["view"] },
   { key: "approval_governance", label: "Approval & Governance", actions: ["view", "move", "approve", "reject"] },
   { key: "teams_permission", label: "Teams & Permission", actions: ["view", "add", "edit", "delete"] },
   { key: "audit_log", label: "Audit Log", actions: ["view", "delete"] },

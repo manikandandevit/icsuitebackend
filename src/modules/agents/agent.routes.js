@@ -30,6 +30,8 @@ router.get("/", agentController.list);
 // Must stay above "/:id"
 router.get("/insights", agentChatController.insights);
 router.get("/users", agentController.users);
+// Assigned work of all agents (Actions page)
+router.get("/actions", requirePermission("actions", "view"), agentActionController.listAll);
 // New agents waiting for their approvers (Approval & Governance page)
 router.get("/approvals", requirePermission("approval_governance", "view"), agentController.approvals);
 router.post("/:id/approve", requirePermission("approval_governance", "view"), validate(decideAgentSchema), agentController.approve);
@@ -48,6 +50,7 @@ router.get("/:id/token-usage", requirePermission("settings_tokens", "view"), age
 router.get("/:id/overview", agentWorkspaceController.overview);
 router.post("/:id/run", agentWorkspaceController.run);
 router.get("/:id/runs", agentWorkspaceController.listRuns);
+router.post("/:id/runs/:runId/approvals/:approvalId", validate(resolveApprovalSchema), agentWorkspaceController.resolveApproval);
 router.post("/:id/automation", validate(createAutomationRuleSchema), agentWorkspaceController.addRule);
 router.patch("/:id/automation/:ruleId/toggle", agentWorkspaceController.toggleRule);
 router.delete("/:id/automation/:ruleId", agentWorkspaceController.deleteRule);

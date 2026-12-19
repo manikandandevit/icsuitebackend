@@ -27,6 +27,20 @@ const agentRunSchema = new mongoose.Schema(
     summary: { type: String, default: "" },
     steps: { type: [runStepSchema], default: [] },
     error: { type: String, default: "" },
+    trigger: { type: String, enum: ["manual", "schedule"], default: "manual" },
+    // Sensitive actions the agent wants to do. Nothing happens until someone approves.
+    approvals: {
+      type: [
+        new mongoose.Schema({
+          toolName: { type: String, required: true },
+          summary: { type: String, required: true },
+          args: { type: mongoose.Schema.Types.Mixed, default: {} },
+          status: { type: String, enum: ["pending", "approved", "rejected"], default: "pending" },
+          resolvedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+        }),
+      ],
+      default: [],
+    },
     durationMs: { type: Number, default: 0 },
   },
   { timestamps: true, collection: "AgentRun" }
