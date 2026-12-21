@@ -6,15 +6,15 @@ const objectId = z.string().regex(/^[a-f\d]{24}$/i, "Invalid id");
 const customCapabilities = z
   .array(
     z.object({
-      key: z.string().regex(/^custom_[a-z0-9]{1,40}$/, "Invalid capability key"),
-      name: z.string().trim().min(2, "Capability name must be at least 2 characters").max(60, "Capability name must be at most 60 characters"),
-      rule: z.string().trim().min(1, "Capability rule is required").max(2000, "Capability rule must be at most 2000 characters"),
-      description: z.string().trim().max(200, "Capability description must be at most 200 characters").optional().default(""),
+      key: z.string().regex(/^custom_[a-z0-9]{1,40}$/, "Invalid skill key"),
+      name: z.string().trim().min(2, "Skill name must be at least 2 characters").max(60, "Skill name must be at most 60 characters"),
+      rule: z.string().trim().min(1, "Skill purpose is required").max(2000, "Skill purpose must be at most 2000 characters"),
+      description: z.string().trim().max(200, "Skill description must be at most 200 characters").optional().default(""),
     })
   )
-  .max(20, "An agent can have at most 20 custom capabilities")
-  .refine((list) => new Set(list.map((c) => c.key)).size === list.length, "Two capabilities have the same key")
-  .refine((list) => new Set(list.map((c) => c.name.toLowerCase())).size === list.length, "Two capabilities have the same name");
+  .max(20, "An agent can have at most 20 custom skills")
+  .refine((list) => new Set(list.map((c) => c.key)).size === list.length, "Two skills have the same key")
+  .refine((list) => new Set(list.map((c) => c.name.toLowerCase())).size === list.length, "Two skills have the same name");
 
 export const createAgentSchema = z.object({
   name: z.string().trim().min(2, "Agent name must be at least 2 characters").max(80, "Agent name must be at most 80 characters"),
