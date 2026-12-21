@@ -25,9 +25,10 @@ const PROVIDERS = [
   "google_earth_engine",
   "acra",
   "crif_bizinsights",
+  "workday",
 ];
 
-const DEMO_PROVIDERS = ["acra", "crif_bizinsights"];
+const DEMO_PROVIDERS = ["acra", "crif_bizinsights", "workday"];
 
 const PROVIDER_SCOPES = {
   google_drive: [
@@ -288,7 +289,7 @@ export const knowledgeSourceService = {
 
   async connectDemoProvider(userId, provider) {
     if (!DEMO_PROVIDERS.includes(provider)) {
-      throw ApiError.badRequest("Demo connect is only supported for ACRA and CRIF BizInsights");
+      throw ApiError.badRequest("Demo connect is only supported for ACRA, CRIF BizInsights and Workday");
     }
     await KnowledgeConnection.findOneAndUpdate(
       { userId, provider },

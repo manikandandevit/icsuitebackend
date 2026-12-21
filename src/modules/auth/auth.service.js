@@ -8,6 +8,7 @@ import { verifyTotpCode } from "../../utils/totp.js";
 import { sendPasswordResetOtpEmail } from "../../utils/mailer.js";
 import { authRepository } from "./auth.repository.js";
 import { toUserDto } from "./auth.dto.js";
+import { User } from "./auth.model.js";
 
 function issueSessionTokens(user, clientMeta, jti = crypto.randomUUID()) {
   const sub = user._id.toString();
@@ -43,19 +44,27 @@ function issueSessionTokens(user, clientMeta, jti = crypto.randomUUID()) {
   return { accessToken, refreshToken, jti, accessTokenExp };
 }
 
-async function blacklistPreviousSession(user, reason) {
-  if (!user.activeTokenJti) return;
-  const expiresAt =
-    user.activeTokenExp && user.activeTokenExp > new Date()
-      ? user.activeTokenExp
-      : new Date(Date.now() + 15 * 60 * 1000);
+// A user can be signed in on this many browsers and devices at once. A new login past it ends the oldest one.
+const MAX_SESSIONS = 10;
 
-  await authRepository.blacklistToken({
-    jti: user.activeTokenJti,
-    userId: user._id,
-    reason,
-    expiresAt,
-  });
+/** True while this session id is signed in for the user */
+export const hasSession = (user, jti) =>
+  Boolean(jti) && (user.activeTokenJti === jti || (user.sessions || []).some((s) => s.jti === jti));
+
+// The user's sessions with this one added or renewed. Ended ones are left out.
+function withSession(user, jti, refreshToken) {
+  const expiresAt = new Date(jwt.decode(refreshToken).exp * 1000);
+  const others = (user.sessions || [])
+    .filter((s) => s.jti !== jti && s.expiresAt > new Date())
+    .map((s) => ({ jti: s.jti, expiresAt: s.expiresAt }));
+  return [...others, { jti, expiresAt }].slice(-MAX_SESSIONS);
+}
+
+// Ends every session of the user, e.g. after a password reset
+async function endAllSessions(user, reason) {
+  const ids = [user.activeTokenJti, ...(user.sessions || []).map((s) => s.jti)].filter(Boolean);
+  const expiresAt = new Date(Date.now() + 15 * 60 * 1000);
+  await Promise.all(ids.map((jti) => authRepository.blacklistToken({ jti, userId: user._id, reason, expiresAt })));
 }
 
 // Business logic for auth. No req/res here.
@@ -87,9 +96,9 @@ export const authService = {
     );
 
     const updatedUser = await authRepository.updateById(user._id, {
-      activeTokenJti: jti,
       activeTokenExp: accessTokenExp,
       refreshTokenHash: hashToken(refreshToken),
+      sessions: withSession(user, jti, refreshToken),
       lastLoginAt: new Date(),
       lastLoginMeta: {
         ip: clientMeta.ip,
@@ -145,9 +154,7 @@ export const authService = {
       return { requiresTwoFactor: true, twoFactorToken };
     }
 
-    // Single active session (Option A): kick out previous session by blacklisting its token
-    await blacklistPreviousSession(user, "new_login");
-
+    // Every browser and device keeps its own session, so signing in here logs nobody out
     const { accessToken, refreshToken, jti, accessTokenExp } = issueSessionTokens(
       user,
       clientMeta
@@ -162,9 +169,9 @@ export const authService = {
     const updatedUser = await authRepository.updateById(user._id, {
       failedLoginAttempts: 0,
       lockUntil: null,
-      activeTokenJti: jti,
       activeTokenExp: accessTokenExp,
       refreshTokenHash: hashToken(refreshToken),
+      sessions: withSession(user, jti, refreshToken),
       lastLoginAt: new Date(),
       lastLoginMeta: {
         ip: clientMeta.ip,
@@ -202,8 +209,6 @@ export const authService = {
       throw ApiError.unauthorized("Invalid authenticator code");
     }
 
-    await blacklistPreviousSession(user, "new_login");
-
     const { accessToken, refreshToken, jti, accessTokenExp } = issueSessionTokens(
       user,
       clientMeta
@@ -216,9 +221,9 @@ export const authService = {
     );
 
     const updatedUser = await authRepository.updateById(user._id, {
-      activeTokenJti: jti,
       activeTokenExp: accessTokenExp,
       refreshTokenHash: hashToken(refreshToken),
+      sessions: withSession(user, jti, refreshToken),
       lastLoginAt: new Date(),
       lastLoginMeta: {
         ip: clientMeta.ip,
@@ -256,7 +261,7 @@ export const authService = {
       throw ApiError.unauthorized("Account is inactive or not found");
     }
 
-    if (!user.activeTokenJti || user.activeTokenJti !== payload.jti) {
+    if (!hasSession(user, payload.jti)) {
       throw ApiError.unauthorized("Session has been revoked");
     }
 
@@ -268,7 +273,12 @@ export const authService = {
       accessTokenExp,
     } = issueSessionTokens(user, clientMeta, payload.jti);
 
-    await authRepository.updateById(user._id, { activeTokenExp: accessTokenExp });
+    // An older single session moves into the list here, and each refresh keeps the session going
+    await authRepository.updateById(user._id, {
+      activeTokenExp: accessTokenExp,
+      sessions: withSession(user, payload.jti, newRefreshToken),
+      ...(user.activeTokenJti === payload.jti && { activeTokenJti: null }),
+    });
 
     return { accessToken, refreshToken: newRefreshToken };
   },
@@ -285,11 +295,9 @@ export const authService = {
       expiresAt,
     });
 
-    await authRepository.updateById(id, {
-      activeTokenJti: null,
-      activeTokenExp: null,
-      refreshTokenHash: null,
-    });
+    // Only this browser or device is logged out
+    await User.updateOne({ _id: id, activeTokenJti: jti }, { $set: { activeTokenJti: null } });
+    await User.updateOne({ _id: id }, { $pull: { sessions: { jti } } });
   },
 
   async forgotPassword(email) {
@@ -327,7 +335,7 @@ export const authService = {
     }
 
     const hashedPassword = await bcrypt.hash(newPassword, 10);
-    await blacklistPreviousSession(user, "revoked");
+    await endAllSessions(user, "revoked");
 
     await authRepository.updateById(user._id, {
       password: hashedPassword,
@@ -338,6 +346,7 @@ export const authService = {
       activeTokenJti: null,
       activeTokenExp: null,
       refreshTokenHash: null,
+      sessions: [],
     });
   },
 };

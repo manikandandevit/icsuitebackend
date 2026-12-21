@@ -3,6 +3,7 @@ import { env } from "../config/env.js";
 import { ApiError } from "../utils/ApiError.js";
 import { getClientMeta } from "../utils/fingerprint.js";
 import { User } from "../modules/auth/auth.model.js";
+import { hasSession } from "../modules/auth/auth.service.js";
 import { TokenBlacklist } from "../modules/auth/tokenBlacklist.model.js";
 import { resolveUserPermissions } from "../modules/permissions/permissions.constants.js";
 
@@ -41,8 +42,8 @@ export async function requireAuth(req, res, next) {
       return next(ApiError.unauthorized("Account is inactive or not found"));
     }
 
-    if (!user.activeTokenJti || user.activeTokenJti !== payload.jti) {
-      return next(ApiError.unauthorized("Session expired or logged in from another device"));
+    if (!hasSession(user, payload.jti)) {
+      return next(ApiError.unauthorized("Session expired. Please login again."));
     }
 
     req.user = {

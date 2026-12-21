@@ -4,11 +4,16 @@ import { Agent } from "./agent.model.js";
 import { AgentChat } from "./agentChat.model.js";
 import { AgentDownload } from "./agentDownload.model.js";
 import { agentService } from "./agent.service.js";
+import { User } from "../auth/auth.model.js";
 
 const isId = (id) => mongoose.Types.ObjectId.isValid(id);
+const isSuperadmin = (actor) => actor.typeofUser === "superadmin";
+// Superadmins see and manage the reports of every user, others only their own
+const mine = (actor) => (isSuperadmin(actor) ? {} : { userId: actor.id });
 
-const toDto = (d) => ({
+const toDto = (d, users = new Map()) => ({
   id: d._id.toString(),
+  user: { id: d.userId.toString(), userName: users.get(d.userId.toString()) || "" },
   kind: d.kind,
   title: d.title,
   type: d.type,
@@ -62,8 +67,10 @@ async function describe(actor, body) {
 
 export const agentDownloadService = {
   async list(actor) {
-    const rows = await AgentDownload.find({ userId: actor.id }).sort({ lastDownloadedAt: -1 }).select("-report").lean();
-    return rows.map(toDto);
+    const rows = await AgentDownload.find(mine(actor)).sort({ lastDownloadedAt: -1 }).select("-report").lean();
+    const people = await User.find({ _id: { $in: [...new Set(rows.map((r) => r.userId.toString()))] } }).select("userName email").lean();
+    const users = new Map(people.map((u) => [u._id.toString(), u.userName || u.email]));
+    return rows.map((r) => toDto(r, users));
   },
 
   async record(actor, body) {
@@ -78,14 +85,14 @@ export const agentDownloadService = {
 
   // Full document for downloading again from the Reports page
   async getReport(actor, id) {
-    const row = isId(id) ? await AgentDownload.findOne({ _id: id, userId: actor.id }).lean() : null;
+    const row = isId(id) ? await AgentDownload.findOne({ _id: id, ...mine(actor) }).lean() : null;
     if (!row?.report) throw ApiError.notFound("Document not found");
     await AgentDownload.updateOne({ _id: row._id }, { $set: { lastDownloadedAt: new Date() }, $inc: { downloads: 1 } });
     return row.report;
   },
 
   async remove(actor, id) {
-    const deleted = isId(id) ? await AgentDownload.findOneAndDelete({ _id: id, userId: actor.id }) : null;
+    const deleted = isId(id) ? await AgentDownload.findOneAndDelete({ _id: id, ...mine(actor) }) : null;
     if (!deleted) throw ApiError.notFound("Report not found");
   },
 };

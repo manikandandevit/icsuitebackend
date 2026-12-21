@@ -6,7 +6,6 @@ import { ApiError } from "../../utils/ApiError.js";
 import { Agent } from "./agent.model.js";
 import { AgentAction } from "./agentAction.model.js";
 import { agentService } from "./agent.service.js";
-import { agentReviewService } from "./agentReview.service.js";
 import { User } from "../auth/auth.model.js";
 
 const UPLOAD_DIR = path.resolve(process.cwd(), "uploads", "agent-actions");
@@ -110,7 +109,7 @@ export const agentActionService = {
     return rows.map(toDto);
   },
 
-  /** Actions page: assigned work (the same as in list()) and approver reviews, of every agent the actor can see */
+  /** Actions page: assigned work (the same as in list()) of every agent the actor can see. Approver reviews are not actions. */
   async listAll(actor) {
     const agents = await agentService.listNames(actor);
     const names = new Map(agents.map((a) => [a.id, a.name]));
@@ -125,28 +124,9 @@ export const agentActionService = {
 
     const work = rows.map((row) => ({ ...toDto(row), kind: "work", agentName: names.get(row.agentId.toString()) }));
 
-    const reviews = (await agentReviewService.listAsActions(actor)).map((r) => {
-      const agentId = r.agent._id.toString();
-      // An approver can see agents here that are not shared with them
-      names.set(agentId, r.agent.name);
-      return {
-        id: `${agentId}-${r.stage}`,
-        kind: "review",
-        agentId,
-        agentName: r.agent.name,
-        title: `Approver review, stage ${r.stage} of ${r.stages}`,
-        assignedBy: toUserSummary(r.agent.userId),
-        assignedTo: toUserSummary(r.approver),
-        status: r.decision ? "completed" : "pending",
-        createdAt: r.startedAt,
-        completedAt: r.decidedAt,
-        review: { decision: r.decision, decidedBy: r.decidedBy?.userName || "", isWaiting: r.isWaiting, question: r.question, answer: r.answer },
-      };
-    });
-
     return {
       agents: [...names].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name)),
-      actions: [...work, ...reviews].sort((a, b) => b.createdAt - a.createdAt),
+      actions: work,
     };
   },
 

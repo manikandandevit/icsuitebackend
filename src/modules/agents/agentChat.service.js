@@ -27,6 +27,7 @@ const CONNECTOR_LABELS = {
   google_earth_engine: "Google Earth Engine",
   acra: "ACRA",
   crif_bizinsights: "CRIF BizInsights",
+  workday: "Workday",
 };
 
 const isId = (id) => mongoose.Types.ObjectId.isValid(id);

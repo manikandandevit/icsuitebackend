@@ -24,9 +24,15 @@ const userSchema = new mongoose.Schema(
     isProfileCompleted: { type: Boolean, default: false },
     twoFactorEnabled: { type: Boolean, default: false },
     twoFactorSecret: { type: String, default: null, select: false },
+    // Older single session. Still accepted until it logs out, so nobody is logged out by the change to sessions.
     activeTokenJti: { type: String, default: null },
     activeTokenExp: { type: Date, default: null },
     refreshTokenHash: { type: String, default: null, select: false },
+    // One entry per signed-in browser or device. Logout removes only its own entry.
+    sessions: {
+      type: [new mongoose.Schema({ jti: { type: String, required: true }, expiresAt: { type: Date, required: true } }, { _id: false })],
+      default: [],
+    },
     failedLoginAttempts: { type: Number, default: 0 },
     lockUntil: { type: Date, default: null },
     resetOtpHash: { type: String, default: null, select: false },

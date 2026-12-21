@@ -16,6 +16,7 @@ const knowledgeConnectionSchema = new mongoose.Schema(
         "google_earth_engine",
         "acra",
         "crif_bizinsights",
+        "workday",
       ],
       required: true,
     },
