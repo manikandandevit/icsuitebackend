@@ -1,5 +1,6 @@
 import mongoose from "mongoose";
 import { ApiError } from "../../utils/ApiError.js";
+import { RiskTier } from "../risk-tiers/riskTier.model.js";
 import { DEFAULT_TIME_ZONE, nextRun } from "../../utils/schedule.js";
 import { Agent } from "./agent.model.js";
 import { AgentChat } from "./agentChat.model.js";
@@ -150,6 +151,14 @@ async function cleanAllowedUsers(ids = []) {
   return users.map((u) => u._id);
 }
 
+// The picked risk tier must exist and be active. An agent may keep a tier that was made inactive later.
+async function checkRiskTier(id, current = null) {
+  if (current && current.toString() === id) return;
+  const tier = isId(id) ? await RiskTier.findById(id).select("isActive").lean() : null;
+  if (!tier) throw ApiError.badRequest("The selected risk tier does not exist. Select another one.");
+  if (!tier.isActive) throw ApiError.badRequest("The selected risk tier is inactive. Select another one.");
+}
+
 // A rejected agent stays visible for this long, then it is deleted
 export const REJECTED_KEEP_MS = 24 * 60 * 60 * 1000;
 
@@ -167,14 +176,16 @@ function ensureApproved(agent) {
 // The approver of the waiting step decides. Superadmins can decide at every step.
 export const isTurnOf = (actor, approverId) => isSuperadmin(actor) || approverId.toString() === actor.id;
 
-// Each stage has one question, from its approver, and one answer, from the agent's creator.
+// The stage's approver can ask as many questions as needed, one at a time: the next one after the creator has answered.
 // Returns which of the two this person can send now, or null.
 export function reviewTurn(actor, agent) {
   const index = waitingStep(agent);
   if (index === -1) return null;
   const state = agent.approval.review?.state || "none";
-  if (state === "none" && agent.approval.steps[index].approverId.toString() === actor.id) return "question";
-  return state === "asked" && agent.userId.toString() === actor.id ? "answer" : null;
+  // Whoever can move this stage (its approver, or a superadmin) can also ask about it
+  const isOwner = agent.userId.toString() === actor.id;
+  if (state !== "asked" && isTurnOf(actor, agent.approval.steps[index].approverId)) return "question";
+  return state === "asked" && isOwner ? "answer" : null;
 }
 
 function approvalDto(agent, users, actor) {
@@ -185,7 +196,7 @@ function approvalDto(agent, users, actor) {
     status,
     // The stage that is waiting or was rejected, 1 for the first approver. 0 when approved.
     stage: status === "approved" ? 0 : steps.findIndex((s) => !s.approvedAt) + 1,
-    steps: steps.map((s) => ({ name: nameOf(s.approverId), approvedAt: s.approvedAt || null })),
+    steps: steps.map((s) => ({ name: nameOf(s.approverId), stage: s.stageName || "", approvedAt: s.approvedAt || null, reason: s.reason || "" })),
     rejectedBy: rejectedBy ? nameOf(rejectedBy) : "",
     deleteAt: deleteAt || null,
     review: { state: review?.state || "none", count: review?.count || 0, canSend: reviewTurn(actor, agent) },
@@ -216,6 +227,7 @@ function toDto(agent, maps, actor) {
     customCapabilities: (agent.customCapabilities || []).map(({ key, name, rule, description }) => ({ key, name, rule, description })),
     executionMode: agent.executionMode || "hybrid",
     requireHumanApproval: agent.requireHumanApproval ?? true,
+    riskTier: (agent.riskTierId && maps.tiers.get(agent.riskTierId.toString())) || null,
     schedule: {
       every: agent.schedule?.every || "off",
       time: agent.schedule?.time || "09:00",
@@ -264,17 +276,20 @@ async function withNames(actor, agents) {
     ...(a.approval?.rejectedBy ? [a.approval.rejectedBy] : []),
   ]);
   // Sources were checked against the creator when the agent was saved, so look them up by id only
-  const [folders, docs, apis, users] = await Promise.all([
+  const tierIds = agents.map((a) => a.riskTierId).filter(Boolean);
+  const [folders, docs, apis, users, tiers] = await Promise.all([
     DocumentFolder.find({ _id: { $in: folderIds } }).select("name").lean(),
     InternalDocument.find({ _id: { $in: docIds } }).select("title").lean(),
     CustomApiConnection.find({ _id: { $in: apiIds } }).select("name").lean(),
     User.find({ _id: { $in: userIds } }).select("userName email").lean(),
+    RiskTier.find({ _id: { $in: tierIds } }).select("level risk isActive").lean(),
   ]);
   const maps = {
     folders: new Map(folders.map((f) => [f._id.toString(), { id: f._id.toString(), name: f.name }])),
     docs: new Map(docs.map((d) => [d._id.toString(), { id: d._id.toString(), title: d.title }])),
     apis: new Map(apis.map((a) => [a._id.toString(), { id: a._id.toString(), name: a.name }])),
     users: new Map(users.map((u) => [u._id.toString(), { id: u._id.toString(), userName: u.userName, email: u.email }])),
+    tiers: new Map(tiers.map((t) => [t._id.toString(), { id: t._id.toString(), level: t.level, risk: t.risk, isActive: t.isActive }])),
   };
   return agents.map((a) => toDto(a, maps, actor));
 }
@@ -348,25 +363,27 @@ export const agentService = {
   },
 
   // Approves the waiting step. The agent moves to the next approver, or is approved after the last one.
-  async approve(actor, id, stage) {
+  async approve(actor, id, stage, reason) {
     const { index, isLast } = await findTurn(actor, id, stage);
     await approvalFlowService.ensureCan(actor, isLast ? "approve" : "move");
     const step = `approval.steps.${index}`;
     return saveDecision(actor, id, index, {
       [`${step}.approvedAt`]: new Date(),
       [`${step}.approvedBy`]: actor.id,
+      [`${step}.reason`]: reason,
       "approval.review.state": "none",
       ...(isLast && { "approval.status": "approved" }),
     });
   },
 
   // Ends the flow. MongoDB deletes the agent when deleteAt is reached.
-  async reject(actor, id, stage) {
+  async reject(actor, id, stage, reason) {
     const { index } = await findTurn(actor, id, stage);
     const deleteAt = new Date(Date.now() + REJECTED_KEEP_MS);
     const agent = await saveDecision(actor, id, index, {
       "approval.status": "rejected",
       "approval.rejectedBy": actor.id,
+      [`approval.steps.${index}.reason`]: reason,
       "approval.deleteAt": deleteAt,
     });
     await AgentReview.updateMany({ agentId: id }, { $set: { deleteAt } });
@@ -431,6 +448,7 @@ export const agentService = {
   },
 
   async create(actor, body) {
+    await checkRiskTier(body.riskTierId);
     const [sources, allowedUserIds, approval] = await Promise.all([
       cleanSources(actor.id, body),
       cleanAllowedUsers(body.allowedUserIds),
@@ -448,6 +466,7 @@ export const agentService = {
       customCapabilities: body.customCapabilities || [],
       executionMode: body.executionMode || "hybrid",
       requireHumanApproval: body.requireHumanApproval ?? true,
+      riskTierId: body.riskTierId,
       schedule: withNextRun(body.schedule, body.executionMode),
       driveFileIds: Array.isArray(body.driveFileIds) ? body.driveFileIds : [],
       aiConfig: body.aiConfig?.provider
@@ -485,6 +504,10 @@ export const agentService = {
       "isActive",
     ]) {
       if (body[key] !== undefined) agent[key] = body[key];
+    }
+    if (body.riskTierId !== undefined) {
+      await checkRiskTier(body.riskTierId, agent.riskTierId);
+      agent.riskTierId = body.riskTierId;
     }
     if (body.capabilities || body.customCapabilities) agent.capabilities = tickedCapabilities(agent.capabilities, agent.customCapabilities);
     if (body.schedule || body.executionMode) {

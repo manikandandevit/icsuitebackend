@@ -37,6 +37,8 @@ const agentSchema = new mongoose.Schema(
     },
     executionMode: { type: String, enum: ["on_demand", "autonomous", "hybrid"], default: "hybrid" },
     requireHumanApproval: { type: Boolean, default: true },
+    // Risk tier the creator picked (Teams & Permission → Risk Tiers)
+    riskTierId: { type: mongoose.Schema.Types.ObjectId, ref: "RiskTier", default: null },
     // Automatic runs (agentScheduler.service.js). nextRunAt is null when the agent only runs by hand.
     schedule: {
       every: { type: String, enum: ["off", "hourly", "daily", "weekly"], default: "off" },
@@ -79,8 +81,12 @@ const agentSchema = new mongoose.Schema(
           new mongoose.Schema(
             {
               approverId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
+              // Name of the agent lifecycle stage this approver looks after, copied when the agent was made
+              stageName: { type: String, default: "" },
               approvedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
               approvedAt: { type: Date, default: null },
+              // Why this approver moved or rejected the agent
+              reason: { type: String, default: "" },
             },
             { _id: false }
           ),

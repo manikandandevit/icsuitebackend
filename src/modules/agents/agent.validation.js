@@ -33,6 +33,7 @@ export const createAgentSchema = z.object({
   customCapabilities: customCapabilities.optional().default([]),
   executionMode: z.enum(["on_demand", "autonomous", "hybrid"]).optional().default("hybrid"),
   requireHumanApproval: z.boolean().optional().default(true),
+  riskTierId: z.string({ error: "Select a risk tier" }).regex(/^[a-f\d]{24}$/i, "Select a risk tier"),
   schedule: z
     .object({
       every: z.enum(["off", "hourly", "daily", "weekly"]),
@@ -52,7 +53,10 @@ export const createAgentSchema = z.object({
 });
 
 // The stage the person saw, so a late or double click cannot decide the next stage too
-export const decideAgentSchema = z.object({ stage: z.number().int().min(1).max(10) });
+export const decideAgentSchema = z.object({
+  stage: z.number().int().min(1).max(30),
+  reason: z.string().trim().min(1, "Enter a reason").max(500, "Reason must be at most 500 characters"),
+});
 
 // Only the fields that were sent. Without this the defaults above would empty every field that was left out.
 export const updateAgentSchema = z.looseObject({}).transform((body, ctx) => {
