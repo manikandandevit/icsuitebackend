@@ -21,28 +21,28 @@ export const agentController = {
   },
 
   async approve(req, res) {
-    const { stage } = req.body;
-    const agent = await agentService.approve(req.user, req.params.id, stage);
+    const { stage, reason } = req.body;
+    const agent = await agentService.approve(req.user, req.params.id, stage, reason);
     await auditLogService.record({
       req,
       actorId: req.user.id,
       module: "INTELLIGENT_HUB",
       action: "Agent Approved",
-      target: `${agent.name} (stage ${stage} of ${agent.approval.steps.length})`,
+      target: `${agent.name} (stage ${stage} of ${agent.approval.steps.length}): ${reason}`,
       status: "SUCCESS",
     });
     sendSuccess(res, agent, agent.approval.status === "approved" ? "Agent approved" : "Moved to the next approver");
   },
 
   async reject(req, res) {
-    const { stage } = req.body;
-    const agent = await agentService.reject(req.user, req.params.id, stage);
+    const { stage, reason } = req.body;
+    const agent = await agentService.reject(req.user, req.params.id, stage, reason);
     await auditLogService.record({
       req,
       actorId: req.user.id,
       module: "INTELLIGENT_HUB",
       action: "Agent Rejected",
-      target: `${agent.name} (stage ${stage} of ${agent.approval.steps.length})`,
+      target: `${agent.name} (stage ${stage} of ${agent.approval.steps.length}): ${reason}`,
       status: "SUCCESS",
     });
     sendSuccess(res, agent, "Agent rejected");

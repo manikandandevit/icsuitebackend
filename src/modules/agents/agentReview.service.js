@@ -1,6 +1,7 @@
 import mongoose from "mongoose";
 import { z } from "zod";
 import { ApiError } from "../../utils/ApiError.js";
+import { User } from "../auth/auth.model.js";
 import { Agent } from "./agent.model.js";
 import { AgentReview } from "./agentReview.model.js";
 import { REJECTED_KEEP_MS, reviewTurn, waitingStep } from "./agent.service.js";
@@ -54,8 +55,27 @@ export const agentReviewService = {
       .sort({ createdAt: 1 })
       .populate("userId", "userName")
       .lean();
+    // Each stage with who decided it and why, so the next approvers can read it
+    const { steps = [], status, rejectedBy, deleteAt } = agent.approval || {};
+    const stopped = status === "rejected" ? steps.findIndex((s) => !s.approvedAt) : -1;
+    const deciderOf = (s, i) => (i === stopped ? rejectedBy : s.approvedBy || s.approverId);
+    const ids = steps.flatMap((s, i) => [s.approverId, deciderOf(s, i)]).filter(Boolean);
+    const users = new Map((await User.find({ _id: { $in: ids } }).select("userName").lean()).map((u) => [u._id.toString(), u.userName]));
+    const nameOf = (id) => (id && users.get(id.toString())) || "Deleted user";
     return {
       canSend: reviewTurn(actor, agent),
+      stages: steps.map((s, i) => {
+        const decision = i === stopped ? "rejected" : s.approvedAt ? "approved" : null;
+        return {
+          stage: i + 1,
+          stageName: s.stageName || "",
+          approver: nameOf(s.approverId),
+          decision,
+          decidedBy: decision ? nameOf(deciderOf(s, i)) : "",
+          decidedAt: decision === "rejected" ? new Date(deleteAt - REJECTED_KEEP_MS) : s.approvedAt || null,
+          reason: s.reason || "",
+        };
+      }),
       messages: rows.map((r) => ({
         id: r._id.toString(),
         type: r.type,
@@ -132,7 +152,7 @@ export const agentReviewService = {
     });
     // Take the turn first, so two clicks at the same time cannot send two messages
     const { matchedCount } = await Agent.updateOne(
-      { _id: agent._id, "approval.status": "pending", "approval.review.state": type === "answer" ? "asked" : { $nin: ["asked", "answered"] } },
+      { _id: agent._id, "approval.status": "pending", "approval.review.state": type === "answer" ? "asked" : { $ne: "asked" } },
       { $set: { "approval.review.state": type === "question" ? "asked" : "answered" }, $inc: { "approval.review.count": 1 } }
     );
     if (!matchedCount) throw ApiError.conflict("This was already sent. Refresh the page.");

@@ -13,6 +13,8 @@ import knowledgeSourceRoutes from "./modules/knowledge-source/knowledgeSource.ro
 import agentRoutes from "./modules/agents/agent.routes.js";
 import settingsRoutes from "./modules/settings/aiSettings.routes.js";
 import approvalFlowRoutes from "./modules/approval-flow/approvalFlow.routes.js";
+import riskTierRoutes from "./modules/risk-tiers/riskTier.routes.js";
+import lifecycleStageRoutes from "./modules/lifecycle/lifecycleStage.routes.js";
 import { notFoundHandler, errorHandler } from "./middlewares/error.middleware.js";
 import { createRequire } from 'module';
 
@@ -39,6 +41,8 @@ app.use("/api/knowledge-source", knowledgeSourceRoutes);
 app.use("/api/agents", agentRoutes);
 app.use("/api/settings", settingsRoutes);
 app.use("/api/approval-flow", approvalFlowRoutes);
+app.use("/api/risk-tiers", riskTierRoutes);
+app.use("/api/lifecycle-stages", lifecycleStageRoutes);
 
 app.use(notFoundHandler);
 app.use(errorHandler);
